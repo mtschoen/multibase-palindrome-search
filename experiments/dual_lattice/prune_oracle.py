@@ -24,16 +24,23 @@ Input: JSON lines, one pruned child per line (blank lines ignored):
   0-based index, in plan-file order, of the window that fired. A missing K
   is taken from the plan; a given K must equal it. A missing window index
   only skips the named-window report (counted as dual_without_window).
+- discarded (optional): true for a record of a discarded CPU attempt; it is
+  checked but left out of the completeness accounting.
 - lo (optional): the child's value as the search held it, in hex. Must equal
   lo(d + 1) rebuilt from the digits and the forced orbit.
-- "five_adic_exact" is also accepted (exact reachability, with
-  modulus_exponent); the search does not use it, the oracle's tests do.
+- Any other rule (including the oracle-internal "five_adic_exact") is refused.
 - prefix (optional): the decimal prefix the binary used (for two_adic the
-  child's, for dual the node's). Must be 0 or Lemma C's p.
+  child's, for dual the node's). Must equal Lemma C's p, be at most the
+  oracle's P, and be at least 1 (two_adic) or K (dual).
 - source (optional): free text, for example "cpu" or "gpu shard 1/3".
 
-A dual prune is justified when some valid window of the level fires; whether
-the named window is one of them is reported separately.
+A header record {"kind": "native_dump", ...} (written by `convert`, see
+oracle_native_nodes.py) carries the dump's completeness counts; `check`
+requires exactly one unless --no-dump-header.
+
+A dual prune is justified when some valid window of the level fires. A named
+window that does not fire fails the run; one that fires but is not the first
+firing window in plan order fails it unless --allow-later-window.
 
     python -B -m experiments.dual_lattice.prune_oracle check --nodes FILE \
         --plan-dir DIR [--brute-force-below BITS] [--audit-file PATH]
@@ -42,9 +49,12 @@ the named window is one of them is reported separately.
         --output FILE [--source TEXT]
 
 turns native --dump-nodes output into this format (oracle_native_nodes.py).
-`check` prints counts per rule and depth, exits 1 on any unjustified prune or
-inconsistent reported prefix, and appends an audit record to
-bin/dual_lattice/oracle_audits.jsonl (or --audit-file).
+`check` prints counts per rule and depth and exits 1 on any unjustified prune,
+inconsistent reported prefix, named-window mismatch, completeness problem
+(missing or duplicated header, sample counts differing from the node lines or
+records, a bit length without sample-complete, a fault-injection build) or
+when no record was checked (unless --allow-empty). It appends an audit record
+to bin/dual_lattice/oracle_audits.jsonl (or --audit-file).
 """
 
 import argparse
@@ -55,12 +65,15 @@ import pathlib
 import subprocess
 import sys
 
-from experiments.dual_lattice.oracle_native_nodes import convert_lines
-from experiments.dual_lattice.oracle_rules import PlanLevel, Verdict, justify_prune
+from experiments.dual_lattice.oracle_check import (
+    COUNT_KEYS, CheckOptions, check_lines, check_record, print_summary)
+from experiments.dual_lattice.oracle_native_nodes import convert_lines, dump_problems
+from experiments.dual_lattice.oracle_rules import PlanLevel
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_AUDIT_FILE = REPOSITORY_ROOT / "bin" / "dual_lattice" / "oracle_audits.jsonl"
-REPORTED_FAILURE_LIMIT = 20
+__all__ = ["CheckOptions", "Plan", "PlanDirectory", "check_lines", "check_record", "main",
+           "parse_plan"]
 
 
 class Plan:
@@ -145,98 +158,6 @@ class PlanDirectory:
         return {str(bits): plan.sha256 for bits, plan in sorted(self.plans.items()) if plan}
 
 
-def check_record(record, plans, brute_force_below):
-    """Justify one parsed node record; return a Verdict."""
-    bits, depth, rule = record["bits"], record["depth"], record["rule"]
-    if isinstance(bits, int) and 1 <= bits <= 512:
-        plans.plan_for(bits)
-    plan_level = None
-    window = None
-    if rule == "dual":
-        plan = plans.plan_for(bits)
-        if plan is None or depth not in plan.levels:
-            return _refusal(rule, "no plan level for B=%r at depth %r" % (bits, depth))
-        plan_level = plan.levels[depth]
-        exponent = record.get("modulus_exponent", plan_level.modulus_exponent)
-        if exponent != plan_level.modulus_exponent:
-            return _refusal(rule, "reported K %r differs from the plan's %d" % (
-                exponent, plan_level.modulus_exponent))
-        window = record.get("window")
-        if window is not None and not isinstance(window, int):
-            return _refusal(rule, "window index %r is not an integer" % (window,))
-    value = record.get("lo")
-    if value is not None:
-        value = int(value, 16)
-    return justify_prune(bits, depth, record["digits"], rule, plan_level=plan_level,
-                         window_index=window, reported_prefix=record.get("prefix"),
-                         reported_value=value,
-                         modulus_exponent=record.get("modulus_exponent"),
-                         brute_force=brute_force_below is not None and bits < brute_force_below)
-
-
-def _refusal(rule, reason):
-    return Verdict(False, rule, "malformed: " + reason)
-
-
-def _parse_line(line):
-    record = json.loads(line)
-    if not isinstance(record, dict):
-        raise ValueError("record is not an object")
-    for key in ("bits", "depth", "digits", "rule"):
-        if key not in record:
-            raise ValueError("record lacks %s" % key)
-    return record
-
-
-def check_lines(lines, plans, brute_force_below=None):
-    """Check every node line; return a summary dict (counts are plain ints)."""
-    per_rule_depth = {}
-    summary = {"justified": 0, "unjustified": 0, "named_window_not_firing": 0,
-               "dual_without_window": 0,
-               "inconsistent_prefix": 0, "brute_forced": 0, "brute_force_values": 0,
-               "failures": []}
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        try:
-            record = _parse_line(line)
-            verdict = check_record(record, plans, brute_force_below)
-            rule, depth = record["rule"], record["depth"]
-        except (ValueError, TypeError, KeyError) as error:
-            rule, depth = "unreadable", None
-            verdict = _refusal("unreadable", str(error))
-        bucket = per_rule_depth.setdefault(str(rule), {}).setdefault(
-            str(depth), {"justified": 0, "unjustified": 0})
-        outcome = "justified" if verdict.justified else "unjustified"
-        bucket[outcome] += 1
-        summary[outcome] += 1
-        details = verdict.details
-        if details.get("named_window_fires") is False:
-            summary["named_window_not_firing"] += 1
-        if rule == "dual" and "firing_windows" in details and "named_window" not in details:
-            summary["dual_without_window"] += 1
-        if details.get("reported_prefix_consistent") is False:
-            summary["inconsistent_prefix"] += 1
-            if verdict.justified:
-                _remember(summary, number, "reported prefix %r is neither 0 nor Lemma C's %r" % (
-                    details.get("reported_prefix"), details.get("lemma_c_prefix")))
-        report = details.get("brute_force")
-        if report and report.get("enumerated"):
-            summary["brute_forced"] += 1
-            summary["brute_force_values"] += report["enumerated"]
-        if not verdict.justified:
-            _remember(summary, number, "%s: %s" % (rule, verdict.reason))
-    summary["per_rule_depth"] = per_rule_depth
-    summary["outcome"] = "pass" if summary["unjustified"] == 0 and \
-        summary["inconsistent_prefix"] == 0 else "fail"
-    return summary
-
-
-def _remember(summary, number, text):
-    if len(summary["failures"]) < REPORTED_FAILURE_LIMIT:
-        summary["failures"].append("line %d: %s" % (number, text))
-
-
 def _git_state():
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPOSITORY_ROOT,
@@ -248,53 +169,48 @@ def _git_state():
         return None, None
 
 
-def audit_record(nodes_bytes, plans, summary, brute_force_below):
+def audit_record(nodes_bytes, plans, summary, options):
     commit, dirty = _git_state()
+    counts = {key: summary[key] for key in COUNT_KEYS}
+    counts["per_rule_depth"] = summary["per_rule_depth"]
+    counts["per_bits"] = summary["per_bits"]
     return {
         "tool": "prune_oracle",
         "time_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "nodes_sha256": hashlib.sha256(nodes_bytes).hexdigest(),
         "plan_sha256": plans.hashes(),
-        "brute_force_below": brute_force_below,
-        "counts": {key: summary[key] for key in (
-            "justified", "unjustified", "named_window_not_firing", "dual_without_window",
-            "inconsistent_prefix",
-            "brute_forced", "brute_force_values", "per_rule_depth")},
+        "native_dump": summary["dump"],
+        "options": {"brute_force_below": options.brute_force_below,
+                    "require_header": options.require_header,
+                    "allow_empty": options.allow_empty,
+                    "allow_later_window": options.allow_later_window},
+        "counts": counts,
+        "completeness_problems": summary["completeness_problems"],
         "outcome": summary["outcome"],
         "git_commit": commit,
         "git_dirty": dirty,
     }
 
 
-def print_summary(summary, stream):
-    stream.write("rule depth justified unjustified\n")
-    for rule in sorted(summary["per_rule_depth"]):
-        depths = summary["per_rule_depth"][rule]
-        for depth in sorted(depths, key=lambda text: (len(text), text)):
-            bucket = depths[depth]
-            stream.write("%s %s %d %d\n" % (rule, depth, bucket["justified"],
-                                             bucket["unjustified"]))
-    stream.write("total justified=%d unjustified=%d named_window_not_firing=%d "
-                 "dual_without_window=%d inconsistent_prefix=%d brute_forced=%d "
-                 "brute_force_values=%d outcome=%s\n" % (
-                     summary["justified"], summary["unjustified"],
-                     summary["named_window_not_firing"], summary["dual_without_window"],
-                     summary["inconsistent_prefix"],
-                     summary["brute_forced"], summary["brute_force_values"],
-                     summary["outcome"]))
-    for failure in summary["failures"]:
-        stream.write("FAIL %s\n" % failure)
-
-
 def convert_dump(options, stream):
+    """Write the header and the records; exit 1 if the dump is already incomplete."""
     text = pathlib.Path(options.native).read_text(encoding="utf-8")
-    records, counts = convert_lines(text.splitlines(), options.source)
+    header, records = convert_lines(text.splitlines(), options.source)
     with open(options.output, "w", encoding="utf-8", newline="\n") as output:
+        output.write(json.dumps(header) + "\n")
         for record in records:
             output.write(json.dumps(record) + "\n")
-    stream.write("node_lines=%d prunes=%d descend=%d accept=%d\n" % (
-        counts["node_lines"], counts["prunes"], counts["descend"], counts["accept"]))
-    return 0
+    credited = {}
+    for record in records:
+        if not record.get("discarded"):
+            key = (record["bits"], record["depth"] + 1)
+            credited[key] = credited.get(key, 0) + 1
+    problems = dump_problems(header, credited)
+    stream.write("records=%d discarded=%d complete=%s\n" % (
+        len(records), header["discarded_prunes"], ",".join(map(str, header["complete"]))))
+    for problem in problems:
+        stream.write("INCOMPLETE %s\n" % problem)
+    return 1 if problems else 0
 
 
 def main(arguments=None, stream=None):
@@ -306,6 +222,12 @@ def main(arguments=None, stream=None):
     check.add_argument("--plan-dir", default=None)
     check.add_argument("--brute-force-below", type=int, default=None, metavar="BITS")
     check.add_argument("--audit-file", default=str(DEFAULT_AUDIT_FILE))
+    check.add_argument("--no-dump-header", action="store_true",
+                       help="accept hand-made input without a native dump header")
+    check.add_argument("--allow-empty", action="store_true",
+                       help="pass even when no record was checked")
+    check.add_argument("--allow-later-window", action="store_true",
+                       help="pass when a named window fires but is not the first firing one")
     convert = commands.add_parser("convert", help="turn native --dump-nodes output into records")
     convert.add_argument("--native", required=True, help="file holding the native dump")
     convert.add_argument("--output", required=True, help="JSONL file to write")
@@ -315,14 +237,14 @@ def main(arguments=None, stream=None):
         return convert_dump(options, stream)
     nodes_bytes = pathlib.Path(options.nodes).read_bytes()
     plans = PlanDirectory(options.plan_dir)
-    summary = check_lines(nodes_bytes.decode("utf-8").splitlines(), plans,
-                          options.brute_force_below)
+    check_options = CheckOptions(options.brute_force_below, not options.no_dump_header,
+                                 options.allow_empty, options.allow_later_window)
+    summary = check_lines(nodes_bytes.decode("utf-8").splitlines(), plans, check_options)
     print_summary(summary, stream)
     audit_path = pathlib.Path(options.audit_file)
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     with audit_path.open("a", encoding="utf-8") as audit:
-        audit.write(json.dumps(audit_record(nodes_bytes, plans, summary,
-                                            options.brute_force_below)) + "\n")
+        audit.write(json.dumps(audit_record(nodes_bytes, plans, summary, check_options)) + "\n")
     return 0 if summary["outcome"] == "pass" else 1
 
 

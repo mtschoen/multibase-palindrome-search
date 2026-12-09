@@ -19,6 +19,7 @@ Rules (the `rule` argument of `justify_prune`):
 from experiments.dual_lattice.oracle_orbits import build_length
 
 RULES = ("two_adic", "dual", "five_adic_exact", "leaf")
+SEARCH_RULES = ("two_adic", "dual", "leaf")
 DEFAULT_SUBSET_SUM_ORBIT_LIMIT = 40
 BITSET_MODULUS_LIMIT = 5 ** 9
 DEFAULT_BRUTE_FORCE_LIMIT = 1 << 20
@@ -265,9 +266,13 @@ def _justify_two_adic(structure, depth, digits, reported_prefix):
     code_prefix = lemma_c_prefix(value, width)
     details = {"prefix": prefix, "lemma_c_prefix": code_prefix, "subtree_base": value,
                "weak_order": prefix}
-    _record_reported_prefix(details, reported_prefix, code_prefix)
+    _record_reported_prefix(details, reported_prefix, code_prefix, 1, prefix)
     if prefix == 0:
         return Verdict(False, "two_adic", "interval shares no decimal prefix", details)
+    # The cap never binds: two integers sharing more than D - k leading digits
+    # differ by less than 10^(k-1) <= W(d), so P <= D(x) - D(W(d)); with
+    # W(d) >= 2^(4(L-2-d)) and x < 2^(4L) that gives P < 1.21 d + 3.41 < 4(d+1).
+    # It is kept because Lemma B only fixes the low 4(d+1) bits.
     compared = min(prefix, 4 * (depth + 1))
     details["compared_bits"] = compared
     difference = (reversed_prefix(value, prefix) - value) % (1 << compared)
@@ -277,11 +282,18 @@ def _justify_two_adic(structure, depth, digits, reported_prefix):
     return Verdict(True, "two_adic", "low %d bits disagree" % compared, details)
 
 
-def _record_reported_prefix(details, reported_prefix, code_prefix):
+def _record_reported_prefix(details, reported_prefix, code_prefix, minimum, oracle_prefix):
+    """A reported prefix must be Lemma C's p, at least `minimum` and at most P (Lemma F).
+
+    The search prunes by Rule 1 only with p >= 1 and by Rule 2 only with a node
+    prefix >= K (a prefix reset to 0 at the cut disables both), so a prune with
+    a smaller reported prefix cannot come from the search as proved.
+    """
     if reported_prefix is None:
         return
     details["reported_prefix"] = reported_prefix
-    details["reported_prefix_consistent"] = reported_prefix in (0, code_prefix)
+    details["reported_prefix_consistent"] = (
+        reported_prefix == code_prefix and minimum <= reported_prefix <= oracle_prefix)
 
 
 def _node_target(structure, depth, digits, exponent, rule):
@@ -314,7 +326,8 @@ def _justify_dual(structure, depth, digits, plan_level, window_index, reported_p
     details, problem = _node_target(structure, depth, digits, plan_level.modulus_exponent, "dual")
     if details is None:
         return Verdict(False, "dual", problem)
-    _record_reported_prefix(details, reported_prefix, details["lemma_c_prefix"])
+    _record_reported_prefix(details, reported_prefix, details["lemma_c_prefix"],
+                            plan_level.modulus_exponent, details["prefix"])
     if problem is not None:
         return Verdict(False, "dual", problem, details)
     masks = structure.masks_deeper_than(depth)
@@ -336,6 +349,7 @@ def _justify_dual(structure, depth, digits, plan_level, window_index, reported_p
     if window_index is not None:
         details["named_window"] = window_index
         details["named_window_fires"] = window_index in firing
+        details["named_window_first"] = bool(firing) and firing[0] == window_index
     reachable = residue_reachable(details["target"], masks, modulus, orbit_limit)
     details["target_reachable"] = reachable
     if firing and reachable:

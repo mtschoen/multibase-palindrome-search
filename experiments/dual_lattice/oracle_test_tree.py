@@ -154,3 +154,24 @@ class TreeWalk:
             self._reachable_cache[key] = reachable_residues(
                 self.structure.masks_deeper_than(depth), modulus)
         return self._reachable_cache[key]
+
+
+def sibling_value(structure, digits, depth, _):
+    """lo(depth + 1) rebuilt in the test: digits j and L-1-j hold h_j, OR the forced orbit."""
+    value = structure.forced_one_mask
+    for digit in range(depth + 1):
+        value |= digits[digit] << (4 * digit)
+        value |= digits[digit] << (4 * (structure.hex_length - 1 - digit))
+    return value
+
+
+def independent_prefix(value, width):
+    """Item 3 written again: shared leading digits of value and value + width (0 ends dropped)."""
+    upper = value + width - (1 if (value + width) % 10 == 0 else 0)
+    lower_text, upper_text = str(value), str(upper)
+    if len(lower_text) != len(upper_text):
+        return 0
+    shared = 0
+    while shared < len(lower_text) and lower_text[shared] == upper_text[shared]:
+        shared += 1
+    return shared

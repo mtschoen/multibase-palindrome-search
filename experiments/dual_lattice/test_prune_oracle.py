@@ -12,7 +12,7 @@ from experiments.dual_lattice.oracle_orbits import build_length
 from experiments.dual_lattice.oracle_rules import (
     PlanLevel, justify_prune, leading_digit_prefix, lemma_c_prefix)
 from experiments.dual_lattice.oracle_test_tree import (
-    TreeWalk, code_prefix, make_test_plan, make_window)
+    TreeWalk, code_prefix, independent_prefix, make_test_plan, make_window, sibling_value)
 
 TREE_BITS = range(5, 97)
 BRUTE_FORCE_ORBITS = 12
@@ -135,6 +135,8 @@ class TreeWalkTests(unittest.TestCase):
                 (folder / ("%d.plan" % bits)).write_text(
                     plan_text(bits, plan_levels), encoding="utf-8")
                 for entry in walk.prunes:
+                    if entry["rule"] == "five_adic_exact":
+                        continue
                     record = {key: entry[key] for key in ("bits", "depth", "rule")}
                     record["digits"] = "".join("%x" % digit for digit in entry["digits"])
                     for key in ("window", "modulus_exponent", "prefix"):
@@ -146,42 +148,72 @@ class TreeWalkTests(unittest.TestCase):
             audit = folder / "audit.jsonl"
             output = io.StringIO()
             status = prune_oracle.main(["check", "--nodes", str(nodes), "--plan-dir", directory,
-                                        "--brute-force-below", "40", "--audit-file", str(audit)],
-                                       output)
+                                        "--brute-force-below", "40", "--audit-file", str(audit),
+                                        "--no-dump-header"], output)
             self.assertEqual(status, 0, output.getvalue())
             record = json.loads(audit.read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(record["outcome"], "pass")
             self.assertEqual(record["counts"]["justified"], len(lines))
             self.assertEqual(sorted(record["plan_sha256"]), ["37", "48", "61"])
             self.assertGreater(record["counts"]["brute_forced"], 0)
+            self.assertEqual(sorted(record["counts"]["per_bits"]), ["37", "48", "61"])
 
             nodes.write_text(lines[0] + "\n" + json.dumps(
                 {"bits": 48, "depth": 0, "digits": "2", "rule": "two_adic"}) + "\n{bad\n",
                 encoding="utf-8")
             output = io.StringIO()
             status = prune_oracle.main(["check", "--nodes", str(nodes), "--plan-dir", directory,
-                                        "--audit-file", str(audit)], output)
+                                        "--audit-file", str(audit), "--no-dump-header"], output)
             self.assertEqual(status, 1)
             self.assertIn("unjustified=2", output.getvalue())
             self.assertEqual(len(audit.read_text(encoding="utf-8").splitlines()), 2)
 
+            exact = next(entry for entry in self.walks[48][0].prunes
+                         if entry["rule"] == "five_adic_exact")
+            exact_record = {key: exact[key] for key in ("bits", "depth", "rule", "digits",
+                                                        "modulus_exponent")}
+            for content, flags, fragment in (
+                    ("", ["--no-dump-header"], "no records were checked"),
+                    ("\n\n", ["--no-dump-header"], "no records were checked"),
+                    (lines[0] + "\n", [], "no native dump header"),
+                    (json.dumps(exact_record) + "\n", ["--no-dump-header"],
+                     "not a rule of the search")):
+                nodes.write_text(content, encoding="utf-8")
+                output = io.StringIO()
+                status = prune_oracle.main(["check", "--nodes", str(nodes), "--plan-dir",
+                                            directory, "--audit-file", str(audit)] + flags, output)
+                self.assertEqual(status, 1, content)
+                self.assertIn(fragment, output.getvalue())
+            nodes.write_text("", encoding="utf-8")
+            self.assertEqual(prune_oracle.main(
+                ["check", "--nodes", str(nodes), "--audit-file", str(audit), "--no-dump-header",
+                 "--allow-empty"], io.StringIO()), 0)
+
     def test_negative_control_two_adic_with_altered_digit(self):
+        """Siblings of 2-adic prunes whose low bits agree, decided without the oracle."""
         refused = 0
         for bits, (walk, _) in self.walks.items():
             structure = walk.structure
             for entry in walk.prunes:
-                if entry["rule"] != "two_adic" or refused >= 25:
+                if entry["rule"] != "two_adic":
                     continue
                 depth = entry["depth"]
-                for digit in range(16):
-                    altered = entry["digits"][:-1] + [digit]
-                    if digit == entry["digits"][-1] or structure.digit_problem(altered):
+                child = sibling_value(structure, entry["digits"], depth, 0)
+                orbits = structure.free_orbits_at_level(depth)
+                parent = child - sum(orbit.mask for orbit in orbits if child & orbit.mask)
+                for choice in range(1 << len(orbits)):
+                    sibling = parent + sum(orbit.mask for index, orbit in enumerate(orbits)
+                                           if (choice >> index) & 1)
+                    shared = independent_prefix(sibling, structure.width_after(depth))
+                    if shared == 0:
                         continue
-                    verdict = justify_prune(bits, depth, altered, "two_adic")
-                    if verdict.details.get("prefix", 0) > 0 and "agrees" in verdict.reason:
-                        self.assertFalse(verdict.justified)
-                        refused += 1
-        self.assertGreater(refused, 0)
+                    compared = min(shared, 4 * (depth + 1))
+                    if (int(str(sibling)[:shared][::-1]) - sibling) % (1 << compared):
+                        continue
+                    digits = [(sibling >> (4 * digit)) & 15 for digit in range(depth + 1)]
+                    self.assertFalse(justify_prune(bits, depth, digits, "two_adic").justified)
+                    refused += 1
+        self.assertGreater(refused, 10)
 
     def test_negative_control_straddling_interval(self):
         found = 0
