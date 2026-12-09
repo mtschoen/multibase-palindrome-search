@@ -10,9 +10,10 @@
  *
  * Usage: tripal_dual_cuda <hex_from> <hex_to> [--plan-dir DIR] [--device N] [--shard K/M] [--frontier-depth D]
  *        [--cut C] [--task-cap N] [--buffer-capacity N] [--node-budget N] [--weak J] [--offset c] [--no-prune]
- *        [--no-mod11] [--diagnostics]
+ *        [--no-mod11] [--diagnostics] [--depth-stats] [--dump-nodes]
  *
- *   --plan-dir, --cut, --task-cap, --weak, --offset, --no-prune, --no-mod11, --diagnostics: as tripal_dual_cpu
+ *   --plan-dir, --cut, --task-cap, --weak, --offset, --no-prune, --no-mod11, --diagnostics, --depth-stats,
+ *   --dump-nodes: as tripal_dual_cpu (the audit records of a sharded run cover the shard, as its counts do)
  *   --device N           CUDA device (default 0)
  *   --shard K/M          search only the frontier subtrees whose index is K mod M; shard 0 also counts the nodes
  *                        the host examined above the frontier, so the M shards sum to the whole length
@@ -50,6 +51,8 @@
 #define CUDA_CHECK(call) do { cudaError_t error = (call); if (error != cudaSuccess) { \
     fprintf(stderr, "CUDA error %s at %s:%d\n", cudaGetErrorString(error), __FILE__, __LINE__); exit(2); } } while (0)
 
+#include "dual/audit_cuda.cuh"
+
 typedef struct {
     int cut, task_cap;
     int frontier_depth;                 /* < 0: adaptive */
@@ -68,15 +71,14 @@ typedef struct {
     size_t hit_count;
 } dual_cuda_result;
 
-typedef unsigned long long device_count;
-
 /* One thread per item: examine the item's children (and their subtrees) until the node budget is spent, then hand
- * every unfinished node of the stack back as a resumed item. */
+ * every unfinished node of the stack back as a resumed item. Audited is true only for the --depth-stats instance. */
+template <bool Audited>
 __global__ void subtree_kernel(const length_plan *__restrict__ plan, const search_tables *__restrict__ tables,
                                const frontier_item *__restrict__ items, unsigned item_count, int cut,
                                unsigned long long node_budget, search_counters *totals, decimal_t *hits,
                                device_count *hit_count, device_count hit_capacity, frontier_item *resumed,
-                               device_count *resumed_count, device_count resumed_capacity)
+                               device_count *resumed_count, device_count resumed_capacity, kernel_audit audit)
 {
     const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= item_count) return;
@@ -84,6 +86,8 @@ __global__ void subtree_kernel(const length_plan *__restrict__ plan, const searc
     int chosen[DUAL_MAX_LEVELS];
     search_counters counters = {0, 0, 0, 0, 0};
     const int base = items[index].depth;
+    depth_record local[Audited ? DEPTH_STATS_LEVELS : 1];
+    if (Audited) memset(&local[base + 1], 0, (size_t)(plan->depth_max - base) * sizeof local[0]);
     wide_t lo = items[index].lo;
     frames[0] = items[index].frame;
     if (!items[index].begun) search_node_begin(plan, tables, &frames[0], base, &lo);
@@ -115,6 +119,7 @@ __global__ void subtree_kernel(const length_plan *__restrict__ plan, const searc
         const int child = frame->next_child++;
         search_frame *out = &frames[depth + 1 - base];
         const int status = search_child(plan, tables, frame, depth, child, &lo, out, &counters);
+        if (Audited) audit_device_observe(local, plan, frame, depth, child, &lo, status, &audit);
         if (status == SEARCH_CHILD_HIT) {
             const device_count slot = atomicAdd(hit_count, 1ull);
             if (slot < hit_capacity) hits[slot] = out->decimal;
@@ -130,6 +135,7 @@ __global__ void subtree_kernel(const length_plan *__restrict__ plan, const searc
     atomicAdd((device_count *)&totals->leaves, (device_count)counters.leaves);
     atomicAdd((device_count *)&totals->hits, (device_count)counters.hits);
     atomicAdd((device_count *)&totals->straddle, (device_count)counters.straddle);
+    if (Audited) audit_device_flush(local, base + 1, plan->depth_max, &audit);
 }
 
 typedef struct {
@@ -142,6 +148,7 @@ typedef struct {
     size_t item_capacity, hit_capacity, resumed_capacity;
     int cut;
     unsigned long long node_budget;
+    cuda_audit *audit;                  /* NULL: the production kernel */
 } device_search;
 
 static void add_counters(search_counters *sum, const search_counters *part)
@@ -174,18 +181,31 @@ static void run_items(device_search *device, const frontier_item *items, size_t 
     CUDA_CHECK(cudaMemset(device->hit_count, 0, sizeof *device->hit_count));
     CUDA_CHECK(cudaMemset(device->resumed_count, 0, sizeof *device->resumed_count));
     const unsigned blocks = (unsigned)((count + DUAL_CUDA_BLOCK_SIZE - 1) / DUAL_CUDA_BLOCK_SIZE);
-    subtree_kernel<<<blocks, DUAL_CUDA_BLOCK_SIZE>>>(device->plan, device->tables, device->items, (unsigned)count,
-                                                     device->cut, device->node_budget, device->totals, device->hits,
-                                                     device->hit_count, device->hit_capacity, device->resumed,
-                                                     device->resumed_count, device->resumed_capacity);
+    cuda_audit *audit = device->audit;
+    if (audit) {
+        audit_launch_reset(audit);     /* read back only on the credited path below */
+        subtree_kernel<true><<<blocks, DUAL_CUDA_BLOCK_SIZE>>>(
+            device->plan, device->tables, device->items, (unsigned)count, device->cut, device->node_budget,
+            device->totals, device->hits, device->hit_count, device->hit_capacity, device->resumed,
+            device->resumed_count, device->resumed_capacity, audit->device);
+    } else {
+        const kernel_audit none = {NULL, NULL, NULL, 0};
+        subtree_kernel<false><<<blocks, DUAL_CUDA_BLOCK_SIZE>>>(
+            device->plan, device->tables, device->items, (unsigned)count, device->cut, device->node_budget,
+            device->totals, device->hits, device->hit_count, device->hit_capacity, device->resumed,
+            device->resumed_count, device->resumed_capacity, none);
+    }
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
     result->launches++;
-    device_count hit_total, resumed_total;
+    device_count hit_total, resumed_total, node_total = 0;
     CUDA_CHECK(cudaMemcpy(&hit_total, device->hit_count, sizeof hit_total, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(&resumed_total, device->resumed_count, sizeof resumed_total, cudaMemcpyDeviceToHost));
-    if (hit_total > device->hit_capacity || resumed_total > device->resumed_capacity) {
+    if (audit) node_total = audit_node_total(audit);
+    const bool nodes_overflowed = audit && audit->dump && node_total > audit->node_capacity;
+    if (hit_total > device->hit_capacity || resumed_total > device->resumed_capacity || nodes_overflowed) {
         result->overflow_reruns++;
+        if (nodes_overflowed) audit_grow_nodes(audit, (size_t)node_total);
         /* A thread hands back at most one item per frame of its stack, so the resume buffer grows to fit. */
         if (resumed_total > device->resumed_capacity) {
             grow_buffer(&device->resumed, &device->resumed_capacity, (size_t)resumed_total);
@@ -215,6 +235,14 @@ static void run_items(device_search *device, const frontier_item *items, size_t 
         CUDA_CHECK(cudaMemcpy(pending->data() + resumed_start, device->resumed,
                               (size_t)resumed_total * sizeof(frontier_item), cudaMemcpyDeviceToHost));
     }
+#if DUAL_AUDIT_FAULT == 3
+    static bool fault_spent = false;    /* TEST ONLY: lose one resumed item */
+    if (!fault_spent && resumed_total) {
+        pending->pop_back();
+        fault_spent = true;
+    }
+#endif
+    if (audit) audit_credit(audit, node_total);
 }
 
 static bool decimal_text_less(const std::string &left, const std::string &right)
@@ -231,17 +259,21 @@ void dual_cuda_result_free(dual_cuda_result *result)
     result->hit_count = 0;
 }
 
-/* Searches one bit length on the current device. Returns 0, or 1 when the frontier exceeds its size limit. */
-int dual_cuda_search_length(const length_plan *plan, const search_tables *tables, const dual_cuda_options *options,
-                            dual_cuda_result *result)
+/* Searches one bit length on the current device. Returns 0, or 1 when the frontier exceeds its size limit. With
+ * audit (or NULL), also records every examined child of this shard: the host expansion's (shard 0 only, as with
+ * the counters) and every credited launch's. */
+int dual_cuda_search_length_audited(const length_plan *plan, const search_tables *tables,
+                                    const dual_cuda_options *options, dual_cuda_result *result, cuda_audit *audit)
 {
     memset(result, 0, sizeof *result);
     result->cut_used = frontier_choose_cut(plan, tables, options->cut, options->task_cap, &result->complete);
     if (!result->complete) return 0;    /* his TASK CAP EXCEEDED: nothing is credited */
     frontier front;
     search_counters above = {0, 0, 0, 0, 0};
-    if (frontier_expand(plan, tables, result->cut_used, options->frontier_depth, DUAL_CUDA_DEFAULT_TARGET_ITEMS,
-                        DUAL_CUDA_MAX_FRONTIER_ITEMS, &front, &above)) {
+    search_audit *host_audit = audit && options->shard_index == 0 ? &audit->host : NULL;
+    if (frontier_expand_audited(plan, tables, result->cut_used, options->frontier_depth,
+                                DUAL_CUDA_DEFAULT_TARGET_ITEMS, DUAL_CUDA_MAX_FRONTIER_ITEMS, &front, &above,
+                                host_audit)) {
         fprintf(stderr, "B=%d: the frontier exceeds %zu subtrees; use a smaller --frontier-depth\n", plan->bits,
                 (size_t)DUAL_CUDA_MAX_FRONTIER_ITEMS);
         result->complete = 0;
@@ -254,6 +286,11 @@ int dual_cuda_search_length(const length_plan *plan, const search_tables *tables
         pending.push_back(front.items[index]);
     }
     frontier_free(&front);
+#if DUAL_AUDIT_FAULT == 1
+    if (pending.size() > 1) pending.erase(pending.begin() + (std::ptrdiff_t)(pending.size() / 2));  /* TEST ONLY */
+#elif DUAL_AUDIT_FAULT == 2
+    if (!pending.empty()) pending.push_back(pending[pending.size() / 2]);                         /* TEST ONLY */
+#endif
     result->frontier_items = pending.size();
 
     device_search device;
@@ -271,6 +308,8 @@ int dual_cuda_search_length(const length_plan *plan, const search_tables *tables
     CUDA_CHECK(cudaMalloc(&device.resumed_count, sizeof *device.resumed_count));
     CUDA_CHECK(cudaMemcpy(device.plan, plan, sizeof *plan, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(device.tables, tables, sizeof *tables, cudaMemcpyHostToDevice));
+    if (audit) audit_device_allocate(audit, options->buffer_capacity);
+    device.audit = audit;
 
     std::vector<decimal_t> hits;
     std::vector<frontier_item> batch;
@@ -288,6 +327,7 @@ int dual_cuda_search_length(const length_plan *plan, const search_tables *tables
     CUDA_CHECK(cudaFree(device.totals));
     CUDA_CHECK(cudaFree(device.hit_count));
     CUDA_CHECK(cudaFree(device.resumed_count));
+    if (audit) audit_device_free(audit);
 
     std::vector<std::string> text;
     char digits[DUAL_DECIMAL_DIGITS + 1];
@@ -305,6 +345,12 @@ int dual_cuda_search_length(const length_plan *plan, const search_tables *tables
         strcpy(result->hits[index], text[index].c_str());
     }
     return 0;
+}
+
+int dual_cuda_search_length(const length_plan *plan, const search_tables *tables, const dual_cuda_options *options,
+                            dual_cuda_result *result)
+{
+    return dual_cuda_search_length_audited(plan, tables, options, result, NULL);
 }
 
 static int parse_count(const char *text, long minimum, long maximum, long *value)
@@ -332,7 +378,8 @@ static int usage(void)
 {
     fprintf(stderr, "usage: tripal_dual_cuda <hex_from> <hex_to> [--plan-dir DIR] [--device N] [--shard K/M] "
                     "[--frontier-depth D] [--cut C] [--task-cap N] [--buffer-capacity N] [--node-budget N] "
-                    "[--weak J] [--offset c] [--no-prune] [--no-mod11] [--diagnostics]\n");
+                    "[--weak J] [--offset c] [--no-prune] [--no-mod11] [--diagnostics] [--depth-stats] "
+                    "[--dump-nodes]\n");
     return 2;
 }
 
@@ -340,7 +387,7 @@ int main(int argc, char **argv)
 {
     long hex_from, hex_to, number, device = 0, weak = 0;
     const char *plan_directory = NULL;
-    int diagnostics = 0;
+    int diagnostics = 0, depth_stats_enabled = 0, dump_nodes = 0;
     search_options search = {1, 1, 0, 0, {{0}}};
     dual_cuda_options options = {SEARCH_DEFAULT_CUT, SEARCH_DEFAULT_TASK_CAP, -1, 0, 1,
                                  DUAL_CUDA_DEFAULT_BUFFER_CAPACITY, DUAL_CUDA_DEFAULT_NODE_BUDGET};
@@ -352,6 +399,8 @@ int main(int argc, char **argv)
         if (!strcmp(flag, "--no-prune")) search.prune_enabled = 0;
         else if (!strcmp(flag, "--no-mod11")) search.mod11_enabled = 0;
         else if (!strcmp(flag, "--diagnostics")) diagnostics = 1;
+        else if (!strcmp(flag, "--depth-stats")) depth_stats_enabled = 1;
+        else if (!strcmp(flag, "--dump-nodes")) depth_stats_enabled = dump_nodes = 1;
         else if (!value) return usage();
         else if (!strcmp(flag, "--plan-dir")) plan_directory = value, index++;
         else if (!strcmp(flag, "--device") && !parse_count(value, 0, 255, &device)) index++;
@@ -392,7 +441,15 @@ int main(int argc, char **argv)
         if (search.prune_enabled && (status = search_plan_load(plan, plan_directory)) != 0) break;
         search_tables_build(tables, plan, &search);
         dual_cuda_result result;
-        if (dual_cuda_search_length(plan, tables, &options, &result)) status = 2;
+        cuda_audit *audit = depth_stats_enabled ? new cuda_audit() : NULL;
+        if (audit && dump_nodes) {
+            audit->dump = true;
+            audit->host.node_dump = stdout;
+        }
+        if (dual_cuda_search_length_audited(plan, tables, &options, &result, audit)) status = 2;
+        for (size_t index = 0; audit && index < audit->nodes.size(); index++) {
+            search_audit_print_node(stdout, bits, &audit->nodes[index]);
+        }
         if (result.complete) {
             for (size_t index = 0; index < result.hit_count; index++) printf("HIT %s\n", result.hits[index]);
         }
@@ -410,6 +467,8 @@ int main(int argc, char **argv)
             printf("frontier B=%d depth=%d subtrees=%zu launches=%ld overflow_reruns=%ld\n", bits,
                    result.frontier_depth, result.frontier_items, result.launches, result.overflow_reruns);
         }
+        if (audit) search_audit_print(stdout, plan, result.cut_used, &audit->host.stats);
+        delete audit;
         fflush(stdout);
         if (!result.complete) status = 2;
         dual_cuda_result_free(&result);

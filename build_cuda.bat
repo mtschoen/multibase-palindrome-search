@@ -6,6 +6,9 @@ rem Set CUDA_ARCH to override the GPU architecture of tripal_cuda (default: nati
 rem tripal_dual_cuda always builds for sm_89 (RTX 4090) and sm_75 (RTX 2080 Ti).
 rem Pass check to also build and run the focused GPU regressions. The dual-lattice test reads the plans that
 rem python -B -m unittest experiments.dual_lattice.test_parity_cpu dumps under bin\dual_lattice\parity_plans.
+rem Pass audit to build only the enumeration-audit binaries under bin\dual_lattice\audit (nothing else is touched):
+rem tripal_dual_cuda_audit.exe (the normal program) and tripal_dual_cuda_fault1/2/3.exe (TEST ONLY fault injection,
+rem DUAL_AUDIT_FAULT in src\dual\audit.h: drop a frontier subtree, run one twice, drop a resumed item).
 
 where cl >nul 2>nul
 if not errorlevel 1 goto :build
@@ -23,11 +26,23 @@ if errorlevel 1 exit /b 1
 :build
 if not defined CUDA_ARCH set "CUDA_ARCH=native"
 if not exist bin mkdir bin
+set "DUAL_GENCODE=-gencode arch=compute_89,code=sm_89 -gencode arch=compute_75,code=sm_75"
+set "DUAL_SOURCES=src\dual\frontier.c src\dual\search_cpu.c src\dual\plan.c src\dual\plan_load.c src\dual\audit.c"
+if /i not "%~1"=="audit" goto :production
+if not exist bin\dual_lattice\audit mkdir bin\dual_lattice\audit
+nvcc -O3 %DUAL_GENCODE% -o bin\dual_lattice\audit\tripal_dual_cuda_audit.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
+if errorlevel 1 exit /b 1
+for %%f in (1 2 3) do (
+    nvcc -O3 %DUAL_GENCODE% -DDUAL_AUDIT_FAULT=%%f -o bin\dual_lattice\audit\tripal_dual_cuda_fault%%f.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
+    if errorlevel 1 exit /b 1
+)
+echo built bin\dual_lattice\audit\tripal_dual_cuda_audit.exe and tripal_dual_cuda_fault1/2/3.exe
+exit /b 0
+
+:production
 nvcc -O3 -arch=%CUDA_ARCH% -o bin\tripal_cuda.exe src\tripal_cuda.cu
 if errorlevel 1 exit /b 1
 echo built bin\tripal_cuda.exe
-set "DUAL_GENCODE=-gencode arch=compute_89,code=sm_89 -gencode arch=compute_75,code=sm_75"
-set "DUAL_SOURCES=src\dual\frontier.c src\dual\search_cpu.c src\dual\plan.c src\dual\plan_load.c"
 nvcc -O3 %DUAL_GENCODE% -o bin\tripal_dual_cuda.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
 if errorlevel 1 exit /b 1
 echo built bin\tripal_dual_cuda.exe

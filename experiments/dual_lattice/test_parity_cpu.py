@@ -38,7 +38,8 @@ EXECUTABLE_SUFFIX = '.exe' if sys.platform == 'win32' else ''
 OUR_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cpu_parity' + EXECUTABLE_SUFFIX)
 # The normal build of build_cuda.bat; the GPU tests skip when it is absent.
 GPU_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cuda' + EXECUTABLE_SUFFIX)
-OUR_SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c']
+OUR_SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c',
+               'src/dual/audit.c']
 PLAN_ROOT = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'parity_plans'
 WSL_DISTRIBUTION = 'Ubuntu-24.04'
 # A hang guard, never an assertion about execution speed.

@@ -87,6 +87,13 @@ void frontier_free(frontier *front)
 int frontier_expand(const length_plan *plan, const search_tables *tables, int cut, int target_depth,
                     size_t target_items, size_t max_items, frontier *out, search_counters *counters)
 {
+    return frontier_expand_audited(plan, tables, cut, target_depth, target_items, max_items, out, counters, NULL);
+}
+
+int frontier_expand_audited(const length_plan *plan, const search_tables *tables, int cut, int target_depth,
+                            size_t target_items, size_t max_items, frontier *out, search_counters *counters,
+                            search_audit *audit)
+{
     const int deepest = plan->depth_max - 1;    /* children of a frontier node at this depth are leaves */
     const int depth_limit = target_depth >= 0 && target_depth < deepest ? target_depth : deepest;
     search_frame root;
@@ -107,6 +114,7 @@ int frontier_expand(const length_plan *plan, const search_tables *tables, int cu
             for (int child = 0; child < plan->viable_count[depth]; child++) {
                 wide_t lo = out->items[index].lo;
                 const int status = search_child(plan, tables, &frame, depth, child, &lo, &child_frame, counters);
+                if (audit) search_audit_observe(audit, plan, &frame, depth, child, &lo, status);
                 if (status != SEARCH_CHILD_DESCEND) continue;
                 if (depth + 1 == cut) child_frame.prefix = 0;  /* a task: hexdfs_from restarts it with no prefix */
                 if (frontier_push(&next, &child_frame, &lo, max_items)) {

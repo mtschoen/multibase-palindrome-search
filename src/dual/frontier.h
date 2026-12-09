@@ -46,6 +46,11 @@ int frontier_choose_cut(const length_plan *plan, const search_tables *tables, in
 int frontier_expand(const length_plan *plan, const search_tables *tables, int cut, int target_depth,
                     size_t target_items, size_t max_items, frontier *out, search_counters *counters);
 
+/* frontier_expand that also records every examined child in audit (when not NULL). */
+int frontier_expand_audited(const length_plan *plan, const search_tables *tables, int cut, int target_depth,
+                            size_t target_items, size_t max_items, frontier *out, search_counters *counters,
+                            search_audit *audit);
+
 void frontier_free(frontier *front);
 
 #ifdef __cplusplus

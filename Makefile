@@ -7,7 +7,7 @@ RTLIB ?= -rtlib=compiler-rt
 BIN ?= bin
 
 PROGRAMS = $(BIN)/tripal $(BIN)/tripal_hex $(BIN)/tripal128 $(BIN)/tripal_wide $(BIN)/tripal_dual_cpu
-DUAL_CPU_SOURCES = src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c
+DUAL_CPU_SOURCES = src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c src/dual/audit.c
 
 all: $(PROGRAMS)
 

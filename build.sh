@@ -10,6 +10,10 @@
 #   sh build.sh check-dual  build and run only the dual-lattice shared core
 #                        tests (tests/dual_core_test.c); needs the plans under
 #                        bin/dual_lattice/plans (see experiments/dual_lattice)
+#   sh build.sh audit    build only the enumeration-audit CPU binaries under
+#                        bin/dual_lattice/audit: tripal_dual_cpu_audit (the
+#                        normal program) and tripal_dual_cpu_fault4 (TEST ONLY
+#                        fault injection, DUAL_AUDIT_FAULT=4 in src/dual/audit.h)
 set -eu
 
 CC="${CC:-clang}"
@@ -28,11 +32,23 @@ if [ "${1:-}" = "check-dual" ]; then
     exit 0
 fi
 
+DUAL_CPU_SOURCES="src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c src/dual/audit.c"
+
+if [ "${1:-}" = "audit" ]; then
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SUFFIX=.exe ;; *) SUFFIX= ;; esac
+    AUDIT="$BIN/dual_lattice/audit"
+    mkdir -p "$AUDIT"
+    "$CC" $CFLAGS -o "$AUDIT/tripal_dual_cpu_audit$SUFFIX" $DUAL_CPU_SOURCES
+    "$CC" $CFLAGS -DDUAL_AUDIT_FAULT=4 -o "$AUDIT/tripal_dual_cpu_fault4$SUFFIX" $DUAL_CPU_SOURCES
+    echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX $AUDIT/tripal_dual_cpu_fault4$SUFFIX"
+    exit 0
+fi
+
 "$CC" $CFLAGS -o "$BIN/tripal" src/tripal.c
 "$CC" $CFLAGS -o "$BIN/tripal_hex" src/tripal_hex.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal128" src/tripal128.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal_wide" src/tripal_wide.c
-"$CC" $CFLAGS -o "$BIN/tripal_dual_cpu" src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c
+"$CC" $CFLAGS -o "$BIN/tripal_dual_cpu" $DUAL_CPU_SOURCES
 echo "built $BIN/tripal $BIN/tripal_hex $BIN/tripal128 $BIN/tripal_wide $BIN/tripal_dual_cpu"
 
 if [ "${1:-}" = "check" ]; then

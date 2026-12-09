@@ -149,6 +149,31 @@ engine took 95 s at hex 116 here against 54 s published. Command:
 Planted control at hex 116 (B=463, offset planting as in `test_planted_offset`, seed 20261208): the GPU run reported
 the planted 140-digit palindrome as the one hit, complete=1 at all four bit lengths, in 116 s.
 
+## Enumeration conservation audit
+
+Checks, independently of the search code, that every child of every unpruned node is examined exactly once on the
+CPU and the GPU (frontier expansion, cut, sharding, resumption, buffer growth and overflow re-runs). Both programs
+take `--depth-stats` (per bit length and depth: examined nodes by outcome, plus order-independent fingerprints of the
+examined set; format in `src/dual/audit.h`) and `--dump-nodes` (one line per examined node, small lengths only).
+With neither flag the output and counts are unchanged; the GPU audit runs a separate kernel instance.
+`enumeration_tree.py` derives the tree from the definitions with Python integers (no code shared with `src/dual`):
+every unpruned node at depth d has exactly 2^(free orbits of level d) children, so `enumeration_checks.py` can require
+`examined[d+1] = fan_out(d) x unpruned[d]` and the matching linear fingerprint at every depth, and, with node lines,
+replay the native prune decisions over the Python tree node by node.
+
+Build the audit binaries only (nothing else is touched): `sh build.sh audit` and `.\build_cuda.bat audit` write
+`bin/dual_lattice/audit/tripal_dual_{cpu,cuda}_audit` and the TEST ONLY fault-injection builds (`DUAL_AUDIT_FAULT`
+1 to 4: drop or duplicate a frontier subtree, drop a resumed item, skip a CPU child) that the native tests require
+the audit to catch. Run an audit:
+`python -B -m experiments.dual_lattice.enumeration_audit run --hex H --plan-dir D [--engine cpu] [--engine gpu]
+[--matrix base|full] [--shards 2,3,7] [--dump-nodes] [--timeout S]`. It verifies the plans, runs every configuration
+(base: CPU, GPU and each shard count; full adds tiny-buffer resume and overflow runs, other frontier depths, cuts 0
+and 4), and appends one record (binary and verified plan hashes, configurations with GPU launch and overflow re-run
+counts, failures, outcome) to `bin/dual_lattice/audit/enumeration_audits.jsonl`. Tests:
+`python -B -m unittest experiments.dual_lattice.test_enumeration_audit` (engine-free) and
+`experiments.dual_lattice.test_enumeration_audit_native` (builds only the CPU audit binaries; GPU parts need the
+`audit` build).
+
 ## Rule
 
 His source, builds and run outputs stay under the ignored `bin/` directory.

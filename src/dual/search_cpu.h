@@ -8,6 +8,7 @@
 #ifndef DUAL_SEARCH_CPU_H
 #define DUAL_SEARCH_CPU_H
 
+#include "audit.h"
 #include "search_step.h"
 
 /* His hexdfs default cut (main.c) and task array size (TP_CAP). */
@@ -52,6 +53,10 @@ int search_dual_eligible(const length_plan *plan);
  * is his single-threaded run. Hits of the final attempt go to on_hit in search order. */
 void search_length(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
                    search_hit_function on_hit, void *hit_context, search_result *result);
+
+/* search_length that also fills audit (per-depth records of the final attempt, node lines) when it is not NULL. */
+void search_length_audited(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
+                           search_hit_function on_hit, void *hit_context, search_result *result, search_audit *audit);
 
 #ifdef __cplusplus
 }

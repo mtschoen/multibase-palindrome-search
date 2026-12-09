@@ -9,6 +9,7 @@
  *
  * Usage: tripal_dual_cpu <hex_from> <hex_to> [--plan-dir DIR] [--weak J]
  *        [--offset c] [--no-prune] [--no-mod11] [--cut C] [--task-cap N] [--diagnostics]
+ *        [--depth-stats] [--dump-nodes]
  *
  *   --plan-dir DIR  read DIR/<bits>.plan (experiments/dual_lattice/plan_format.md);
  *                   a length where his engine can build dual levels needs one
@@ -19,6 +20,8 @@
  *                   (TP_WEAKPAL), planted offset (TP_OFFSET), no 2-adic or dual
  *                   test, no mod 11 leaf sieve (TP_NOMOD11)
  *   --diagnostics   also print `straddle B=<b> nodes=<n>`
+ *   --depth-stats   also print the per-depth audit records of src/dual/audit.h after each length line
+ *   --dump-nodes    also print one `node` line per examined child (small lengths only; implies --depth-stats)
  *
  * Output per bit length: HIT <decimal> lines, then
  *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1>
@@ -69,7 +72,8 @@ static int parse_count(const char *text, long minimum, long maximum, long *value
 static int usage(void)
 {
     fprintf(stderr, "usage: tripal_dual_cpu <hex_from> <hex_to> [--plan-dir DIR] [--weak J] [--offset c] "
-                    "[--no-prune] [--no-mod11] [--cut C] [--task-cap N] [--diagnostics]\n");
+                    "[--no-prune] [--no-mod11] [--cut C] [--task-cap N] [--diagnostics] [--depth-stats] "
+                    "[--dump-nodes]\n");
     return 2;
 }
 
@@ -77,7 +81,7 @@ int main(int argc, char **argv)
 {
     long hex_from, hex_to, cut = SEARCH_DEFAULT_CUT, task_cap = SEARCH_DEFAULT_TASK_CAP, weak = 0;
     const char *plan_directory = NULL;
-    int diagnostics = 0;
+    int diagnostics = 0, depth_stats_enabled = 0, dump_nodes = 0;
     search_options options = {1, 1, 0, 0, {{0}}};
     if (argc < 3 || parse_count(argv[1], 1, DUAL_MAX_BITS / 4, &hex_from)
         || parse_count(argv[2], hex_from, DUAL_MAX_BITS / 4, &hex_to)) return usage();
@@ -87,6 +91,8 @@ int main(int argc, char **argv)
         if (!strcmp(flag, "--no-prune")) options.prune_enabled = 0;
         else if (!strcmp(flag, "--no-mod11")) options.mod11_enabled = 0;
         else if (!strcmp(flag, "--diagnostics")) diagnostics = 1;
+        else if (!strcmp(flag, "--depth-stats")) depth_stats_enabled = 1;
+        else if (!strcmp(flag, "--dump-nodes")) depth_stats_enabled = dump_nodes = 1;
         else if (!value) return usage();
         else if (!strcmp(flag, "--plan-dir")) plan_directory = value, index++;
         else if (!strcmp(flag, "--weak") && !parse_count(value, 1, DUAL_DECIMAL_DIGITS, &weak)) index++;
@@ -100,7 +106,9 @@ int main(int argc, char **argv)
     options.weak = (int)weak;
     length_plan *plan = malloc(sizeof *plan);
     search_tables *tables = malloc(sizeof *tables);
-    if (!plan || !tables) return 2;
+    search_audit *audit = depth_stats_enabled ? calloc(1, sizeof *audit) : NULL;
+    if (!plan || !tables || (depth_stats_enabled && !audit)) return 2;
+    if (audit && dump_nodes) audit->node_dump = stdout;
     int status = 0;
     for (int bits = (int)(4 * (hex_from - 1) + 1); bits <= 4 * hex_to && status == 0; bits++) {
         if (length_plan_build(plan, bits)) {
@@ -112,16 +120,18 @@ int main(int argc, char **argv)
         search_tables_build(tables, plan, &options);
         hit_printer printer = {1, NULL, 0, 0};
         search_result result;
-        search_length(plan, tables, (int)cut, (int)task_cap, print_hit, &printer, &result);
+        search_length_audited(plan, tables, (int)cut, (int)task_cap, print_hit, &printer, &result, audit);
         printf("length B=%d nodes=%llu prunes=%llu leaves=%llu hits=%s complete=%d\n", bits,
                (unsigned long long)result.counters.nodes, (unsigned long long)result.counters.prunes,
                (unsigned long long)result.counters.leaves, printer.list ? printer.list : "", result.complete);
         if (diagnostics) printf("straddle B=%d nodes=%llu\n", bits, (unsigned long long)result.counters.straddle);
+        if (audit) search_audit_print(stdout, plan, result.cut_used, &audit->stats);
         fflush(stdout);
         free(printer.list);
         if (!result.complete) status = 2;
     }
     free(plan);
     free(tables);
+    free(audit);
     return status;
 }

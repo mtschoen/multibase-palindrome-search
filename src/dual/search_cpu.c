@@ -181,9 +181,10 @@ static void hit_list_add(hit_list *list, const char *decimal)
     list->text[list->count++] = copy;
 }
 
-/* One run with a fixed cut; returns 1 when more than task_cap tasks reach the cut (his overflow). */
+/* One run with a fixed cut; returns 1 when more than task_cap tasks reach the cut (his overflow). audit (or NULL)
+ * restarts its per-depth records for the attempt. */
 static int search_attempt(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
-                          hit_list *hits, search_counters *counters)
+                          hit_list *hits, search_counters *counters, search_audit *audit)
 {
     search_frame frames[DUAL_MAX_LEVELS + 1];
     int chosen[DUAL_MAX_LEVELS];
@@ -191,6 +192,13 @@ static int search_attempt(const length_plan *plan, const search_tables *tables, 
     long tasks = 0;
     wide_t lo = plan->root_lo;
     memset(counters, 0, sizeof *counters);
+    if (audit) {
+        memset(&audit->stats, 0, sizeof audit->stats);
+        if (audit->node_dump) fprintf(audit->node_dump, "attempt B=%d cut=%d\n", plan->bits, cut);
+    }
+#if DUAL_AUDIT_FAULT == 4
+    int fault_spent = 0;            /* TEST ONLY: skip one child at level 1 so the audit has a fault to find */
+#endif
     frames[0].decimal = tables->root_decimal;
     frames[0].residue11 = tables->root_residue11;
     frames[0].prefix = 0;
@@ -204,8 +212,16 @@ static int search_attempt(const length_plan *plan, const search_tables *tables, 
             search_undo_child(plan, depth, chosen[depth], &lo);
             continue;
         }
+#if DUAL_AUDIT_FAULT == 4
+        if (!fault_spent && depth == 1 && frame->next_child == 1) {
+            fault_spent = 1;
+            frame->next_child++;
+            continue;
+        }
+#endif
         const int child = frame->next_child++;
         const int status = search_child(plan, tables, frame, depth, child, &lo, &frames[depth + 1], counters);
+        if (audit) search_audit_observe(audit, plan, frame, depth, child, &lo, status);
         if (status == SEARCH_CHILD_HIT) {
             decimal_to_string(&frames[depth + 1].decimal, text);
             hit_list_add(hits, text);
@@ -225,13 +241,19 @@ static int search_attempt(const length_plan *plan, const search_tables *tables, 
 void search_length(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
                    search_hit_function on_hit, void *hit_context, search_result *result)
 {
+    search_length_audited(plan, tables, cut, task_cap, on_hit, hit_context, result, NULL);
+}
+
+void search_length_audited(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
+                           search_hit_function on_hit, void *hit_context, search_result *result, search_audit *audit)
+{
     hit_list hits = {NULL, 0, 0};
     memset(result, 0, sizeof *result);
     if (cut > plan->depth_max) cut = plan->depth_max;
     for (int attempt = cut;; attempt -= 2) {
         if (cut > 0 && attempt < 1) attempt = 1;
         hit_list_clear(&hits);
-        const int overflow = search_attempt(plan, tables, attempt, task_cap, &hits, &result->counters);
+        const int overflow = search_attempt(plan, tables, attempt, task_cap, &hits, &result->counters, audit);
         result->cut_used = attempt;
         result->complete = !overflow;
         if (!overflow || attempt <= 1) break;
