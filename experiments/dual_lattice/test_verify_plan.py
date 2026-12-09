@@ -5,6 +5,7 @@ Tests that need a plan or the engine run the patched reference build under WSL
 absent. Each run is hex 64 or 65, well under a second.
 """
 
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -13,7 +14,9 @@ import unittest
 from experiments.dual_lattice import measure_growth, orbits, verify_plan
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
-PATCHED_BINARY = REPOSITORY_ROOT / 'bin' / 'reference' / 'patched' / 'engine' / 'tripal'
+PATCHED_BINARY = pathlib.Path(os.environ.get(
+    'DUAL_LATTICE_PATCHED_BINARY',
+    REPOSITORY_ROOT / 'bin' / 'reference' / 'patched' / 'engine' / 'tripal'))
 UNPATCHED_BINARY = REPOSITORY_ROOT / 'bin' / 'reference' / 'palindromes-2-10-16' / 'engine' / 'tripal'
 PLAN_DIRECTORY = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'plans'
 WSL_DISTRIBUTION = 'Ubuntu-24.04'
@@ -58,6 +61,73 @@ class OrbitTests(unittest.TestCase):
                 seen |= orbit.mask
             self.assertEqual(seen >> bit_length, 0)
             self.assertEqual(seen >> (bit_length - 1) & 1, 0)
+
+
+class SyntheticPlanTests(unittest.TestCase):
+    """Verifier soundness without the engine: a plan built in-test for bits 260, one level."""
+
+    BIT_LENGTH = 260
+    EXPONENT = 6
+
+    @classmethod
+    def setUpClass(cls):
+        free = orbits.free_orbits(cls.BIT_LENGTH)
+        cls.depth = next(depth for depth in range(1, 33) if orbits.undecided_count(free, depth) == 8)
+        cls.masks = [orbit.mask for orbit in free if orbit.level > cls.depth]
+        cls.modulus = 5 ** cls.EXPONENT
+        candidates = [(window_span, multiplier) for multiplier in range(1, cls.modulus)
+                      for window_span in [verify_plan.window_values(multiplier, cls.masks, cls.modulus)[2]]
+                      if 0 < window_span < cls.modulus]
+        cls.multiplier = min(candidates)[1]
+        cls.wide_multiplier = next(multiplier for multiplier in range(1, cls.modulus)
+                                   if verify_plan.window_values(multiplier, cls.masks, cls.modulus)[2] >= cls.modulus)
+
+    def plan_text(self, multiplier=None, undecided=None, span_shift=0, negabs_shift=0, end=True):
+        multiplier = self.multiplier if multiplier is None else multiplier
+        negabs, span = verify_plan.window_values(multiplier, self.masks, self.modulus)[1:]
+        lines = ['bits %d' % self.BIT_LENGTH, 'hex_length 65', 'depth_max 33', 'reference_sha synthetic',
+                 'flint_version synthetic', 'level %d' % self.depth, 'modulus_exponent %d' % self.EXPONENT,
+                 'undecided %d' % (len(self.masks) if undecided is None else undecided),
+                 'window %d %d %d' % (multiplier, negabs + negabs_shift, span + span_shift)]
+        return '\n'.join(lines + (['end'] if end else [])) + '\n'
+
+    def verify_text(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'synthetic.plan'
+            path.write_text(text)
+            return verify_plan.verify_plan(str(path))
+
+    def test_window_holds_for_every_subset_sum(self):
+        negative_sum, negabs, span = verify_plan.window_values(self.multiplier, self.masks, self.modulus)
+        self.assertEqual(negabs, (-negative_sum) % self.modulus)
+        self.assertLess(span, self.modulus)
+        for subset in range(1 << len(self.masks)):
+            subset_sum = sum(mask for index, mask in enumerate(self.masks) if subset >> index & 1)
+            self.assertLessEqual((self.multiplier * subset_sum - negative_sum) % self.modulus, span)
+
+    def test_valid_synthetic_plan_passes(self):
+        report = self.verify_text(self.plan_text())
+        self.assertEqual((report.levels_checked, report.windows_checked), (1, 1))
+
+    def test_tampered_span_fails(self):
+        with self.assertRaisesRegex(verify_plan.PlanError, 'window 0.*span'):
+            self.verify_text(self.plan_text(span_shift=-1))
+
+    def test_tampered_negabs_fails(self):
+        with self.assertRaisesRegex(verify_plan.PlanError, 'window 0.*negabs'):
+            self.verify_text(self.plan_text(negabs_shift=1))
+
+    def test_wide_window_rejected(self):
+        with self.assertRaisesRegex(verify_plan.PlanError, 'wide'):
+            self.verify_text(self.plan_text(multiplier=self.wide_multiplier))
+
+    def test_wrong_undecided_count_fails(self):
+        with self.assertRaisesRegex(verify_plan.PlanError, 'undecided'):
+            self.verify_text(self.plan_text(undecided=len(self.masks) + 1))
+
+    def test_missing_end_fails(self):
+        with self.assertRaises(verify_plan.PlanError):
+            self.verify_text(self.plan_text(end=False))
 
 
 @unittest.skipUnless(PATCHED_BINARY.exists(), 'patched reference build not present')
