@@ -43,6 +43,10 @@ typedef struct {
     int dual_index[DUAL_MAX_LEVELS];    /* level -> index into dual, or -1 */
 } length_plan;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Returns 0, or non-zero when bits is outside 1..512 or the top bit shares an
  * orbit with a forced-zero site (no palindrome of that length exists). */
 int length_plan_build(length_plan *plan, int bits);
@@ -54,5 +58,9 @@ int length_plan_undecided(const length_plan *plan, int level);
  * non-zero on any format or verification error. On failure the dual levels of
  * the plan are cleared. */
 int length_plan_load_dual(length_plan *plan, const char *plan_path);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

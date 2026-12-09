@@ -9,8 +9,9 @@
  * GPU thread.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
-#define _CRT_SECURE_NO_WARNINGS 1   /* Windows CRT: plain strcpy is fine here */
+#define _CRT_SECURE_NO_WARNINGS 1   /* Windows CRT: plain strcpy and fopen are fine here */
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -132,6 +133,26 @@ int search_dual_eligible(const length_plan *plan)
         if (exponent >= 2) return 1;
     }
     return 0;
+}
+
+int search_plan_load(length_plan *plan, const char *plan_directory)
+{
+    char path[4096];
+    FILE *probe = NULL;
+    if (plan_directory) {
+        snprintf(path, sizeof path, "%s/%d.plan", plan_directory, plan->bits);
+        probe = fopen(path, "r");
+    }
+    if (probe) {
+        fclose(probe);
+        if (length_plan_load_dual(plan, path) == 0) return 0;
+        fprintf(stderr, "plan %s failed to load or verify\n", path);
+        return 2;
+    }
+    if (!search_dual_eligible(plan)) return 0;
+    fprintf(stderr, "B=%d: his engine can build dual levels here; a plan file is required (%s)\n", plan->bits,
+            plan_directory ? "not found in --plan-dir" : "give --plan-dir");
+    return 2;
 }
 
 typedef struct {

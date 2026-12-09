@@ -22,6 +22,10 @@ typedef struct {
     wide_t offset;
 } search_options;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef void (*search_hit_function)(void *context, const char *decimal);
 
 typedef struct {
@@ -29,6 +33,11 @@ typedef struct {
     int complete;               /* 0 when even cut 1 overflows the task cap (his TASK CAP EXCEEDED) */
     int cut_used;               /* 0: serial semantics */
 } search_result;
+
+/* Reads <plan_directory>/<bits>.plan into the plan when present (plan_directory may be NULL). Returns 0, or 2 after
+ * printing why the length cannot run: the file fails to load or verify, or it is missing for a length where
+ * search_dual_eligible says his engine can build dual levels. */
+int search_plan_load(length_plan *plan, const char *plan_directory);
 
 /* Fills the tables for a plan built by length_plan_build (dual levels loaded or not). Returns 0. */
 int search_tables_build(search_tables *tables, const length_plan *plan, const search_options *options);
@@ -43,5 +52,9 @@ int search_dual_eligible(const length_plan *plan);
  * is his single-threaded run. Hits of the final attempt go to on_hit in search order. */
 void search_length(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
                    search_hit_function on_hit, void *hit_context, search_result *result);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

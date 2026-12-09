@@ -73,27 +73,6 @@ static int usage(void)
     return 2;
 }
 
-/* Loads DIR/<bits>.plan when present. Returns 0, or 2 after printing why the length cannot run. */
-static int load_plan(length_plan *plan, const char *plan_directory)
-{
-    char path[4096];
-    FILE *probe = NULL;
-    if (plan_directory) {
-        snprintf(path, sizeof path, "%s/%d.plan", plan_directory, plan->bits);
-        probe = fopen(path, "r");
-    }
-    if (probe) {
-        fclose(probe);
-        if (length_plan_load_dual(plan, path) == 0) return 0;
-        fprintf(stderr, "plan %s failed to load or verify\n", path);
-        return 2;
-    }
-    if (!search_dual_eligible(plan)) return 0;
-    fprintf(stderr, "B=%d: his engine can build dual levels here; a plan file is required (%s)\n", plan->bits,
-            plan_directory ? "not found in --plan-dir" : "give --plan-dir");
-    return 2;
-}
-
 int main(int argc, char **argv)
 {
     long hex_from, hex_to, cut = SEARCH_DEFAULT_CUT, task_cap = SEARCH_DEFAULT_TASK_CAP, weak = 0;
@@ -129,7 +108,7 @@ int main(int argc, char **argv)
             status = 2;
             break;
         }
-        if (options.prune_enabled && (status = load_plan(plan, plan_directory)) != 0) break;
+        if (options.prune_enabled && (status = search_plan_load(plan, plan_directory)) != 0) break;
         search_tables_build(tables, plan, &options);
         hit_printer printer = {1, NULL, 0, 0};
         search_result result;

@@ -38,7 +38,44 @@ single-threaded run, whose counts can differ: a task restarts without a shared
 decimal prefix, which switches the dual test off at the cut level. A length
 where his engine can build dual levels needs its plan file.
 `python -B -m unittest experiments.dual_lattice.test_parity_cpu` compares
-counts and hits with the patched reference build.
+counts and hits with the patched reference build. It builds its own copy,
+`bin/tripal_dual_cpu_parity`, so it never replaces the production binary.
+
+## GPU driver
+
+`bin\tripal_dual_cuda.exe <hex_from> <hex_to> --plan-dir <dir>` (built by
+`.\build_cuda.bat` for sm_89 and sm_75; sources `src/tripal_dual_cuda.cu`,
+`src/dual/frontier.c` and the CPU reference files) runs the same search on a
+GPU. The host expands each bit length to a frontier (by default the first
+depth with at least 16384 subtrees; `--frontier-depth D` fixes it). Each GPU
+thread then runs one subtree with the step functions of
+`src/dual/search_step.h`. A thread that examines `--node-budget` children
+(default 65536) in one launch hands its unfinished stack nodes back to the
+host, which queues them for a later launch. This keeps launches short and
+balances uneven subtrees. A launch whose hit or resume buffer
+(`--buffer-capacity`, default 131072) overflows is not credited: it is split
+in halves, or re-run with a larger buffer for a single subtree.
+
+The task cut is chosen on the host before the search, exactly as
+`search_length` retries it (`--cut`, default 12; `--task-cap`). The restart at
+the cut depth is applied by the host or by the GPU, depending on whether the
+cut lies above the frontier. `--shard K/M` searches the frontier subtrees whose
+index is K mod M. Shard 0 also counts the nodes above the frontier, so the M
+shards sum to the whole length. The `length` line has the CPU format plus
+`cut=<c>` (and `shard=K/M`); HIT lines come in ascending order. `--weak`,
+`--offset`, `--no-prune`, `--no-mod11` and `--diagnostics` behave as on the
+CPU tool.
+
+`.\build_cuda.bat check` runs `tests/tripal_dual_cuda_test.cu` against the
+plans that the parity tests dump under `bin/dual_lattice/parity_plans`:
+- GPU equals the CPU on hex 1-30 at several frontier depths, at cuts 12 and 0
+  and with a node budget of 7;
+- tiny buffers give identical counts;
+- three shards of hex 64 sum to the whole at cuts 12 and 20.
+
+The Python parity suite also compares the GPU build with his engine at hex
+64, 65 and 80, on the planted offset, and on the mod 11 pin. These tests skip
+when `bin/tripal_dual_cuda.exe` is absent.
 
 ### Mod 11 sieve: true digit count
 
