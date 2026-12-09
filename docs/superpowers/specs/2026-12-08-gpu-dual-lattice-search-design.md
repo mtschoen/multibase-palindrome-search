@@ -61,8 +61,11 @@ method to the RTX 4090. Matching 2^472 faster is not the goal on its own.
 ## Constraints
 
 - Hardware: RTX 4090 (24 GB) on chonkers (Windows 11, nvcc 13.2, clang 22,
-  Python 3.13). WSL Ubuntu 24.04 is installed on chonkers. llamabox has two
-  RTX 2080 Ti and passwordless sudo but is also loaded.
+  Python 3.13). WSL Ubuntu 24.04 is installed on chonkers. llamabox has three
+  RTX 2080 Ti (11 GB each; one intermittently drops off the PCIe bus, so
+  only two may be visible at a time) and passwordless sudo, but is also
+  loaded. The CUDA engine should run on both machines' architectures
+  (sm_89 and sm_75) so lengths can be split across GPUs.
 - His engine needs a POSIX environment and FLINT for the dual certificate.
   Step 1 builds it in WSL on chonkers (or llamabox) with the distribution's
   `libflint-dev` and GMP/MPFR packages.
