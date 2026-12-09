@@ -1,0 +1,266 @@
+"""Exact parity of bin/tripal_dual_cpu with MuditAtrey's hexdfs.
+
+The method and the reference engine are MuditAtrey's
+(https://github.com/MuditAtrey/palindromes-2-10-16, MIT). Every comparison runs
+the patched reference build (bin/reference/patched, see build_reference.sh) in
+the certified configuration (TP_DUAL=1, --r5 0, 2 threads, default cut 12)
+under WSL. That same run dumps the dual-lattice plans it used into a
+test-specific directory under bin/dual_lattice/parity_plans, and our program
+reads them with --plan-dir, so both sides search with identical windows.
+
+Our program mirrors his node, prune and leaf increments. Like his engine it
+counts a leaf only when the completed number passes the leaf check (a decimal
+palindrome, or a weak one with --weak); a completed number that fails the check
+counts as a prune.
+"""
+
+import os
+import pathlib
+import random
+import subprocess
+import sys
+import unittest
+
+from experiments.dual_lattice import measure_growth, orbits
+
+REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
+PATCHED_BINARY = pathlib.Path(os.environ.get(
+    'DUAL_LATTICE_PATCHED_BINARY',
+    REPOSITORY_ROOT / 'bin' / 'reference' / 'patched' / 'engine' / 'tripal'))
+OUR_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cpu.exe' if sys.platform == 'win32' else 'tripal_dual_cpu')
+OUR_SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c']
+PLAN_ROOT = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'parity_plans'
+WSL_DISTRIBUTION = 'Ubuntu-24.04'
+# A hang guard, never an assertion about execution speed.
+TIMEOUT = float(os.environ.get('DUAL_PARITY_TIMEOUT_SECONDS', '600'))
+
+# Bit lengths whose search meets an interval that straddles a power of ten (the
+# carry out of the low digits runs through only nines, so lo and hi have
+# different decimal lengths and the 2-adic test must not prune). His hexdfs
+# table does not report this, so they were found once (2026-12-08) with
+# `bin/tripal_dual_cpu 1 30 --plan-dir <plans dumped for hex 1-30> --diagnostics`,
+# which prints `straddle B=<b> nodes=<n>`: B = 20, 24, 44, 67, 87 and 110 have
+# one such node each (none at hex 64, 65 or 80).
+STRADDLE_BIT_LENGTHS = (87, 110)
+
+_reference_cache = {}
+
+
+def wsl_path(path):
+    return subprocess.run(['wsl', '-d', WSL_DISTRIBUTION, '--', 'wslpath', '-a', pathlib.Path(path).as_posix()],
+                          stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+
+
+def plan_directory(hex_from, hex_to):
+    return PLAN_ROOT / ('%d-%d' % (hex_from, hex_to))
+
+
+def run_reference(hex_from, hex_to, extra_environment=(), threads=2, cut=None):
+    """His hexdfs in the certified configuration; also dumps the plans it used. Returns {B: signature}."""
+    key = (hex_from, hex_to, tuple(extra_environment), threads, cut)
+    if key not in _reference_cache:
+        directory = plan_directory(hex_from, hex_to)
+        directory.mkdir(parents=True, exist_ok=True)
+        environment = ['TP_DUAL=1', 'TP_PLANDUMP=' + wsl_path(directory) + '/%d.plan', *extra_environment]
+        command = ['wsl', '-d', WSL_DISTRIBUTION, '--', 'env', *environment, wsl_path(PATCHED_BINARY), 'hexdfs',
+                   '--hex-from', str(hex_from), '--hex-to', str(hex_to), '--r5', '0', '--threads', str(threads)]
+        if cut is not None:
+            command += ['--cut', str(cut)]
+        process = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=TIMEOUT)
+        records = measure_growth.parse_hexdfs_output(process.stdout, process.returncode)
+        if process.returncode != 0 or not records or not all(record.complete for record in records):
+            raise AssertionError('reference run failed: ' + process.stdout[-2000:])
+        _reference_cache[key] = {record.bit_length: (record.nodes, record.prunes, record.leaves,
+                                                     tuple(sorted(record.hits)))
+                                 for record in records}
+    return _reference_cache[key]
+
+
+def run_ours(hex_from, hex_to, *arguments, check=True):
+    process = subprocess.run([str(OUR_BINARY), str(hex_from), str(hex_to), *map(str, arguments)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=TIMEOUT)
+    if check and process.returncode != 0:
+        raise AssertionError('tripal_dual_cpu failed (%d): %s' % (process.returncode, process.stderr))
+    return process
+
+
+def parse_ours(output):
+    """Returns ({B: signature}, {B: straddle nodes}); checks HIT lines against each length's hit list."""
+    results, straddles, pending = {}, {}, []
+    for line in output.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == 'HIT':
+            pending.append(int(fields[1]))
+        elif fields[0] == 'straddle':
+            values = dict(field.split('=', 1) for field in fields[1:])
+            straddles[int(values['B'])] = int(values['nodes'])
+        elif fields[0] == 'length':
+            values = dict(field.split('=', 1) for field in fields[1:])
+            if values.get('complete') != '1':
+                raise AssertionError('incomplete length: ' + line)
+            hits = tuple(sorted(int(hit) for hit in values['hits'].split(',') if hit))
+            if tuple(sorted(pending)) != hits:
+                raise AssertionError('HIT lines disagree with hits= for ' + line)
+            pending = []
+            results[int(values['B'])] = (int(values['nodes']), int(values['prunes']), int(values['leaves']), hits)
+    return results, straddles
+
+
+def ours(hex_from, hex_to, *arguments):
+    return parse_ours(run_ours(hex_from, hex_to, *arguments).stdout)[0]
+
+
+def ours_with_plans(hex_from, hex_to, *arguments):
+    return ours(hex_from, hex_to, '--plan-dir', plan_directory(hex_from, hex_to), *arguments)
+
+
+def closed_form_count(bit_length):
+    """Numbers of exactly B bits palindromic in bases 2 and 16 (issue 1 of this repository)."""
+    half = (hex_length(bit_length) + 1) // 2
+    return 2 ** (2 * half - 1 if bit_length % 4 in (0, 3) else half - 1)
+
+
+def hex_length(bit_length):
+    return (bit_length + 3) // 4
+
+
+def plan_level_count(path):
+    return sum(1 for line in path.read_text().splitlines() if line.startswith('level '))
+
+
+def setUpModule():
+    OUR_BINARY.parent.mkdir(exist_ok=True)
+    flags = ['-O2', '-Wall', '-Wextra']
+    compilation = subprocess.run(['clang', *flags, '-o', str(OUR_BINARY), *OUR_SOURCES], cwd=REPOSITORY_ROOT,
+                                 capture_output=True, text=True, timeout=TIMEOUT)
+    if compilation.returncode != 0 or compilation.stderr:
+        raise AssertionError('building tripal_dual_cpu failed:\n' + compilation.stderr)
+
+
+class StandaloneTests(unittest.TestCase):
+    """Checks that need no reference engine."""
+
+    def test_known_hits(self):
+        results = ours(1, 1)
+        self.assertEqual(sorted(results), [1, 2, 3, 4])
+        self.assertEqual(sorted(hit for signature in results.values() for hit in signature[3]), [1, 3, 5, 7, 9])
+
+    def test_unpruned_leaves_match_closed_form(self):
+        # Every full assignment ends as a leaf (passes the leaf check) or a leaf-level prune (fails it); with
+        # --no-prune nothing above the leaves is pruned, so the two together count every assignment.
+        results = ours(1, 20, '--no-prune')
+        self.assertEqual(sorted(results), list(range(1, 81)))
+        total = 0
+        for bit_length, (nodes, prunes, leaves, hits) in sorted(results.items()):
+            with self.subTest(bit_length=bit_length):
+                self.assertEqual(prunes + leaves, closed_form_count(bit_length))
+                self.assertEqual(leaves, len(hits))
+            total += prunes + leaves
+        self.assertEqual(total, sum(closed_form_count(bit_length) for bit_length in range(1, 81)))
+
+    def test_dual_eligible_length_needs_a_plan(self):
+        empty = PLAN_ROOT / 'empty'
+        empty.mkdir(parents=True, exist_ok=True)
+        for arguments in ((), ('--plan-dir', empty)):
+            with self.subTest(arguments=arguments):
+                process = run_ours(64, 64, *arguments, check=False)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertIn('plan', process.stderr)
+
+
+@unittest.skipUnless(PATCHED_BINARY.exists(), 'patched reference build not present')
+class ParityTests(unittest.TestCase):
+    def assert_parity(self, hex_from, hex_to, bit_lengths=None, *arguments):
+        reference = run_reference(hex_from, hex_to)
+        mine = ours_with_plans(hex_from, hex_to, *arguments)
+        for bit_length in bit_lengths or sorted(reference):
+            with self.subTest(bit_length=bit_length):
+                self.assertEqual(mine[bit_length], reference[bit_length])
+        self.assertEqual(sorted(mine), sorted(reference))
+        return mine
+
+    def test_counts_small_lengths(self):
+        mine = self.assert_parity(1, 30)
+        self.assertEqual(sorted(mine), list(range(1, 121)))
+
+    def test_counts_dual_active(self):
+        for length in (64, 65, 80):
+            with self.subTest(hex_length=length):
+                self.assert_parity(length, length)
+                levels = [plan_level_count(plan_directory(length, length) / ('%d.plan' % bits))
+                          for bits in (4 * length - 1, 4 * length)]
+                self.assertTrue(all(count > 0 for count in levels), levels)
+
+    def test_counts_low_families(self):
+        for length in (63, 64):
+            with self.subTest(hex_length=length):
+                self.assert_parity(length, length, [4 * length - 3, 4 * length - 2])
+
+    def test_counts_straddle(self):
+        for bit_length in STRADDLE_BIT_LENGTHS:
+            length = hex_length(bit_length)
+            with self.subTest(bit_length=bit_length):
+                self.assert_parity(length, length, [bit_length])
+                process = run_ours(length, length, '--plan-dir', plan_directory(length, length), '--diagnostics')
+                self.assertGreater(parse_ours(process.stdout)[1][bit_length], 0)
+
+    def test_cut_matches_reference_threading(self):
+        # His count depends on the task cut: a task restarts with no shared decimal prefix, which switches the
+        # dual test off at the cut level. --cut 0 is his single-threaded path.
+        for threads, cut, our_cut in ((2, 20, 20), (1, None, 0)):
+            with self.subTest(threads=threads, cut=cut):
+                reference = run_reference(64, 64, threads=threads, cut=cut)
+                self.assertEqual(ours_with_plans(64, 64, '--cut', our_cut), reference)
+
+    def test_weak_palindromes(self):
+        for weak in range(3, 10):
+            with self.subTest(weak=weak):
+                reference = run_reference(20, 24, ['TP_WEAKPAL=%d' % weak])
+                pruned = ours_with_plans(20, 24, '--weak', weak)
+                unpruned = ours(20, 24, '--weak', weak, '--no-prune')
+                self.assertEqual(pruned, reference)
+                self.assertEqual({bits: signature[3] for bits, signature in pruned.items()},
+                                 {bits: signature[3] for bits, signature in unpruned.items()})
+                self.assertTrue(any(signature[3] for signature in pruned.values()))
+
+    def test_planted_offset(self):
+        bit_length = 159
+        generator = random.Random(20261208)
+        top_mask = sum(1 << site for site in top_orbit_sites(bit_length))
+        free = orbits.free_orbits(bit_length)
+        planted = top_mask + sum(orbit.mask for orbit in free if generator.random() < 0.5)
+        self.assertEqual(format(planted, 'b'), format(planted, 'b')[::-1])
+        self.assertEqual(format(planted, 'x'), format(planted, 'x')[::-1])
+        # 9 + 23 digits + middle digit + the 23 reversed + 9: a 49-digit palindrome above any 160-bit N0.
+        side = ''.join(generator.choice('0123456789') for _ in range(23))
+        palindrome = int('9' + side + generator.choice('0123456789') + side[::-1] + '9')
+        self.assertEqual(len(str(palindrome)), 49)
+        self.assertEqual(str(palindrome), str(palindrome)[::-1])
+        offset = palindrome - planted
+        self.assertGreater(offset, 0)
+        length = hex_length(bit_length)
+        reference = run_reference(length, length, ['TP_OFFSET=%d' % offset])
+        mine = ours_with_plans(length, length, '--offset', offset)
+        self.assertEqual(mine, reference)
+        self.assertIn(palindrome, mine[bit_length][3])
+
+
+def top_orbit_sites(bit_length):
+    """Sites tied to the top bit (forced to 1) under the hex and binary mirrors."""
+    length = hex_length(bit_length)
+    pending, seen = [bit_length - 1], set()
+    while pending:
+        site = pending.pop()
+        if site in seen:
+            continue
+        seen.add(site)
+        pending.append(4 * (length - 1 - site // 4) + site % 4)
+        if site < bit_length:
+            pending.append(bit_length - 1 - site)
+    return sorted(seen)
+
+
+if __name__ == '__main__':
+    unittest.main()
