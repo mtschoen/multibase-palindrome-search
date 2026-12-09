@@ -107,8 +107,13 @@ with a SHA-256 per plan file, the binary SHA-256 and the git commit (`+dirty` wh
 `merge` sums the shards of each bit length with Python integers and reports missing shards; two records for one
 shard with different counts, or shards that disagree on the cut, are an error. `bench --hex H` times his engine
 (TP_DUAL=1, `--r5 0`, all cores) and the GPU (default adaptive frontier) on the same length, after dumping plans
-(not timed), and fails on any count mismatch. Lengths whose range holds a power of ten may differ by the mod 11
-sieve rule above and are reported as skipped when they do.
+(not timed), and fails on any count mismatch. Timings are the production (sieve on) runs. When sieve-on counts
+differ at a bit length whose range holds a power of ten (the mod 11 sieve rule above), `bench` re-runs both sides with
+the sieve off (his `TP_NOMOD11=1`, our `--no-mod11`), untimed, and compares every differing bit length that way;
+a difference anywhere else, or with the sieve off, is an error. `counts_equal` therefore covers every bit length.
+
+`run` has no default time cap and no length guard: runs over about 10 minutes, and all of hex 119 and above, wait
+for the owner to say the machine is quiet.
 
 ### Measured speedup and projection
 

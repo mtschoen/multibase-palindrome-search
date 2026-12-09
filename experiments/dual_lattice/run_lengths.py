@@ -86,8 +86,8 @@ class BenchResult:
     gpu_seconds: float
     speedup: float
     counts_equal: bool
-    skipped_bit_lengths: list
-    compared_bit_lengths: list
+    sieve_off_bit_lengths: list
+    compared_bit_lengths: list   # every bit length of the hex length
 
 
 def bit_lengths_of(hex_length):
@@ -102,19 +102,26 @@ def parse_length_lines(text):
         fields = line.split()
         if not fields or fields[0] != 'length':
             continue
-        values = dict(field.split('=', 1) for field in fields[1:] if '=' in field)
-        bit_length = int(values['B'])
-        if bit_length in results:
-            raise RunError('bit length %d printed twice' % bit_length)
-        hit_text = values.get('hits', '')
-        shard = None
-        if 'shard' in values:
-            shard = tuple(int(part) for part in values['shard'].split('/'))
-        results[bit_length] = LengthCounts(
-            bit_length, int(values['nodes']), int(values['prunes']), int(values['leaves']),
-            tuple(int(hit) for hit in hit_text.split(',') if hit), values.get('complete') == '1',
-            int(values['cut']) if 'cut' in values else None, shard)
+        try:
+            counts = parse_length_line(fields)
+        except (KeyError, ValueError) as error:
+            raise RunError('malformed length line %r (%s)' % (line, error))
+        if counts.bit_length in results:
+            raise RunError('bit length %d printed twice' % counts.bit_length)
+        results[counts.bit_length] = counts
     return results
+
+
+def parse_length_line(fields):
+    values = dict(field.split('=', 1) for field in fields[1:] if '=' in field)
+    hit_text = values.get('hits', '')
+    shard = None
+    if 'shard' in values:
+        shard = tuple(int(part) for part in values['shard'].split('/'))
+    return LengthCounts(
+        int(values['B']), int(values['nodes']), int(values['prunes']), int(values['leaves']),
+        tuple(int(hit) for hit in hit_text.split(',') if hit), values.get('complete') == '1',
+        int(values['cut']) if 'cut' in values else None, shard)
 
 
 def execute(command, raw_path, timeout, on_timeout=None):
@@ -168,8 +175,10 @@ def run_identity(binary_path, plan_directory, bit_lengths):
             'plan_source': relative_to_repository(plan_directory), 'plan_sha256': plan_hashes}
 
 
-def gpu_command(binary, hex_length, shard, plan_directory, device, cut):
+def gpu_command(binary, hex_length, shard, plan_directory, device, cut, sieve=True):
     command = [str(binary), str(hex_length), str(hex_length), '--plan-dir', str(plan_directory)]
+    if not sieve:
+        command.append('--no-mod11')
     if device is not None:
         command += ['--device', str(device)]
     if shard is not None:
@@ -182,11 +191,12 @@ def gpu_command(binary, hex_length, shard, plan_directory, device, cut):
 def run_hex_length(command, hex_length, shard, plan_directory, completions_path, raw_path, identity=run_identity,
                    binary_path=GPU_BINARY, timeout=None):
     """Run one hex length; append its completion records only when it is fully and cleanly complete."""
+    expected = bit_lengths_of(hex_length)
+    provenance = identity(binary_path, plan_directory, expected)   # snapshot before the run
     exit_code, text, _ = execute(command, raw_path, timeout)
     if exit_code != 0:
         raise RunError('exit code %d; no records written (output in %s)' % (exit_code, raw_path))
     lengths = parse_length_lines(text)
-    expected = bit_lengths_of(hex_length)
     missing = [bits for bits in expected if bits not in lengths]
     unexpected = sorted(set(lengths) - set(expected))
     incomplete = [bits for bits in expected if bits in lengths and not lengths[bits].complete]
@@ -195,9 +205,11 @@ def run_hex_length(command, hex_length, shard, plan_directory, completions_path,
                        % (hex_length, missing, unexpected, incomplete))
     shard_key, shard_total = shard if shard is not None else (0, 1)
     for counts in lengths.values():
-        if counts.shard is not None and counts.shard != (shard_key, shard_total):
-            raise RunError('length line reports shard %s, expected %d/%d' % (counts.shard, shard_key, shard_total))
-    provenance = identity(binary_path, plan_directory, expected)
+        if shard is not None and counts.shard != shard:
+            raise RunError('B=%d: length line reports shard %s, expected %d/%d (a sharded run must say so)'
+                           % (counts.bit_length, counts.shard, shard_key, shard_total))
+        if shard is None and counts.shard not in (None, (0, 1)):
+            raise RunError('B=%d: unsharded run printed shard %s' % (counts.bit_length, counts.shard))
     records = []
     for bits in expected:
         counts = lengths[bits]
@@ -218,8 +230,17 @@ def read_records_text(text):
 def merge_records(records):
     """Merge completion records into {bit_length: MergedLength}. Raises MergeError on contradictions."""
     shards = {}
+    provenance = {}
     for entry in records:
         key = (entry['bit_length'], entry['shard_total'], entry['shard'])
+        if not 0 <= entry['shard'] < entry['shard_total']:
+            raise MergeError('bit length %d: shard %d outside 0..%d' % (key[0], key[2], key[1] - 1))
+        origin = (entry.get('git_commit'), entry.get('binary_sha256'),
+                  (entry.get('plan_sha256') or {}).get(str(entry['bit_length'])))
+        provenance.setdefault(key[:2], set()).add(origin)
+        if len(provenance[key[:2]]) > 1:
+            raise MergeError('bit length %d (%d shards): records come from different binaries, commits or plans: %s'
+                             % (key[0], key[1], sorted(provenance[key[:2]], key=str)))
         signature = (entry['nodes'], entry['prunes'], entry['leaves'], tuple(entry['hits']), entry['cut'])
         if key in shards and shards[key] != signature:
             raise MergeError('bit length %d shard %d/%d recorded twice with different counts: %s vs %s'
@@ -254,29 +275,44 @@ def sieve_comparable(bit_length):
     return len(str(2 ** (bit_length - 1))) == len(str(2 ** bit_length - 1))
 
 
-def bench_hex(hex_length, reference, gpu, comparable=sieve_comparable):
-    """Run both sides (each returns ({bit_length: LengthCounts}, seconds)). Counts must agree at every bit length;
-    only where the mod 11 sieve rules differ (not comparable) may a difference stand, and it is reported."""
+def counts_signature(counts):
+    return counts.nodes, counts.prunes, counts.leaves, sorted(counts.hits)
+
+
+def check_complete(name, lengths, expected):
+    bad = [bits for bits in expected if bits not in lengths or not lengths[bits].complete]
+    if bad:
+        raise BenchError('%s side missing or incomplete at bit lengths %s' % (name, bad))
+
+
+def bench_hex(hex_length, reference, gpu, reference_no_sieve=None, gpu_no_sieve=None, comparable=sieve_comparable):
+    """Time both sides with the production mod 11 sieve (each callable returns ({bit_length: LengthCounts},
+    seconds)). Counts must agree at every bit length. Where the sieve-on counts differ at a bit length whose range
+    holds a power of ten (his sieve and ours legitimately differ there, see README), that bit length is compared
+    again with the sieve off on both sides (untimed); any other difference is an error."""
     reference_lengths, reference_seconds = reference()
     gpu_lengths, gpu_seconds = gpu()
     expected = bit_lengths_of(hex_length)
-    for name, lengths in (('reference', reference_lengths), ('gpu', gpu_lengths)):
-        bad = [bits for bits in expected if bits not in lengths or not lengths[bits].complete]
-        if bad:
-            raise BenchError('%s side missing or incomplete at bit lengths %s' % (name, bad))
-    compared, skipped = [], []
-    for bits in expected:
-        left, right = reference_lengths[bits], gpu_lengths[bits]
-        equal = (left.nodes, left.prunes, left.leaves, sorted(left.hits)) == (
-            right.nodes, right.prunes, right.leaves, sorted(right.hits))
-        if equal:
-            compared.append(bits)
-        elif comparable(bits):
-            raise BenchError('count mismatch at B=%d: reference %s, gpu %s' % (bits, left, right))
-        else:
-            skipped.append(bits)   # his mod 11 sieve may legitimately differ here (see README)
+    check_complete('reference', reference_lengths, expected)
+    check_complete('gpu', gpu_lengths, expected)
+    differing = [bits for bits in expected if counts_signature(reference_lengths[bits]) != counts_signature(gpu_lengths[bits])]
+    unexplained = [bits for bits in differing if comparable(bits)]
+    if unexplained:
+        bits = unexplained[0]
+        raise BenchError('count mismatch at B=%d: reference %s, gpu %s' % (bits, reference_lengths[bits], gpu_lengths[bits]))
+    if differing:
+        if reference_no_sieve is None or gpu_no_sieve is None:
+            raise BenchError('sieve-on counts differ at B=%s and no sieve-off comparison was supplied' % differing)
+        reference_off, _ = reference_no_sieve()
+        gpu_off, _ = gpu_no_sieve()
+        check_complete('reference (sieve off)', reference_off, expected)
+        check_complete('gpu (sieve off)', gpu_off, expected)
+        for bits in differing:
+            if counts_signature(reference_off[bits]) != counts_signature(gpu_off[bits]):
+                raise BenchError('count mismatch at B=%d with the sieve off: reference %s, gpu %s'
+                                 % (bits, reference_off[bits], gpu_off[bits]))
     return BenchResult(hex_length, reference_seconds, gpu_seconds, reference_seconds / gpu_seconds, True,
-                       skipped, compared)
+                       differing, expected)
 
 
 def wsl_path(path):
@@ -289,11 +325,14 @@ def kill_reference():
     subprocess.run(['wsl', '-d', WSL_DISTRIBUTION, '--', 'pkill', '-f', 'engine/tripal hexdfs'], check=False)
 
 
-def reference_command(hex_length, threads, plan_dump_directory=None):
+def reference_command(hex_length, threads, plan_dump_directory=None, sieve=True):
     arguments = ['hexdfs', '--hex-from', str(hex_length), '--hex-to', str(hex_length), '--r5', '0',
                  '--threads', str(threads)]
     if plan_dump_directory is None:
-        return measure_growth.binary_command(arguments)
+        command = measure_growth.binary_command(arguments)
+        if not sieve:
+            command.insert(command.index('TP_DUAL=1') + 1, 'TP_NOMOD11=1')
+        return command
     patched = wsl_path(REPOSITORY_ROOT / PATCHED_BINARY_RELATIVE) if platform.system() == 'Windows' \
         else str(REPOSITORY_ROOT / PATCHED_BINARY_RELATIVE)
     dump = (wsl_path(plan_dump_directory) if platform.system() == 'Windows' else str(plan_dump_directory)) + '/%d.plan'
@@ -301,10 +340,11 @@ def reference_command(hex_length, threads, plan_dump_directory=None):
     return prefix + ['env', 'TP_DUAL=1', 'TP_PLANDUMP=' + dump, patched] + arguments
 
 
-def timed_reference(hex_length, threads, timeout):
+def timed_reference(hex_length, threads, timeout, sieve=True):
     """His engine in the certified configuration (TP_DUAL=1, --r5 0); returns ({B: counts}, wall seconds)."""
-    records = execute(reference_command(hex_length, threads), RAW_DIRECTORY / ('bench_reference_%d.txt' % hex_length),
-                      timeout, kill_reference)
+    name = 'bench_reference_%d%s.txt' % (hex_length, '' if sieve else '_nosieve')
+    records = execute(reference_command(hex_length, threads, sieve=sieve), RAW_DIRECTORY / name, timeout,
+                      kill_reference)
     exit_code, text, seconds = records
     parsed = measure_growth.parse_hexdfs_output(text, exit_code)
     if exit_code != 0 or not parsed:
@@ -324,9 +364,10 @@ def dump_plans(hex_length, threads, plan_directory, timeout):
         raise RunError('plan dump for hex %d failed (exit %d)' % (hex_length, exit_code))
 
 
-def timed_gpu(hex_length, plan_directory, device, timeout):
-    command = gpu_command(GPU_BINARY, hex_length, None, plan_directory, device, DEFAULT_CUT)
-    exit_code, text, seconds = execute(command, RAW_DIRECTORY / ('bench_gpu_%d.txt' % hex_length), timeout)
+def timed_gpu(hex_length, plan_directory, device, timeout, sieve=True):
+    command = gpu_command(GPU_BINARY, hex_length, None, plan_directory, device, DEFAULT_CUT, sieve)
+    name = 'bench_gpu_%d%s.txt' % (hex_length, '' if sieve else '_nosieve')
+    exit_code, text, seconds = execute(command, RAW_DIRECTORY / name, timeout)
     if exit_code != 0:
         raise BenchError('gpu run failed with exit code %d' % exit_code)
     return parse_length_lines(text), seconds
@@ -391,7 +432,10 @@ def command_bench(arguments):
         dump_plans(hex_length, threads, plan_directory, arguments.timeout)
     try:
         result = bench_hex(hex_length, lambda: timed_reference(hex_length, threads, arguments.timeout),
-                           lambda: timed_gpu(hex_length, plan_directory, arguments.device, arguments.timeout))
+                           lambda: timed_gpu(hex_length, plan_directory, arguments.device, arguments.timeout),
+                           lambda: timed_reference(hex_length, threads, arguments.timeout, sieve=False),
+                           lambda: timed_gpu(hex_length, plan_directory, arguments.device, arguments.timeout,
+                                             sieve=False))
     except (BenchError, RunError) as error:
         print('ERROR: %s' % error)
         return 1
@@ -400,9 +444,9 @@ def command_bench(arguments):
     BENCH_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(BENCH_PATH, 'a', encoding='utf-8') as bench_file:
         bench_file.write(json.dumps(entry) + '\n')
-    print('hex %d: reference %.2f s (%d threads), gpu %.2f s, speedup %.2fx; counts equal on B=%s; skipped %s' % (
+    print('hex %d: reference %.2f s (%d threads), gpu %.2f s, speedup %.2fx; counts equal on B=%s; sieve-off comparison needed at %s' % (
         hex_length, result.reference_seconds, threads, result.gpu_seconds, result.speedup,
-        result.compared_bit_lengths, result.skipped_bit_lengths))
+        result.compared_bit_lengths, result.sieve_off_bit_lengths))
     return 0
 
 
