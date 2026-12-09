@@ -15,7 +15,9 @@ Usage:
 Before anything runs, each audit binary must report (--build-identity) the source identity of the working tree
 (source_identity.py) and no fault injection; otherwise the command refuses with exit 2 and writes no record.
 --negative-control inverts the fault rule: the binaries must be fault builds, and the outcome is
-negative_control_detected (exit 0) or negative_control_missed (exit 1). Every audit also runs each engine once
+negative_control_detected (exit 0) only when some failure is a check failure (conservation, comparison, or an
+audit_mismatch line, which also fails a normal audit), never a timeout or crash; otherwise negative_control_missed
+(exit 1). Every audit also runs each engine once
 without audit flags (the production kernel and loop) and, when given, the production binaries; their length lines
 (nodes, prunes, leaves, hits, completion) must equal the reference run's.
 
@@ -62,6 +64,14 @@ SHARD_FRONTIERS = {'adaptive': [], 'frontier_depth_3': ['--frontier-depth', '3']
 
 class AuditRunError(Exception):
     """A configuration that could not be run or parsed."""
+
+
+class AuditMismatchError(AuditRunError):
+    """The binary printed audit_mismatch: its window recomputation disagreed with the production dual decision. A
+    check failure, not an infrastructure one."""
+
+
+MISMATCH_MARKER = 'audit_mismatch'
 
 
 @dataclasses.dataclass
@@ -132,6 +142,9 @@ def run_configuration(configuration, binaries, hex_length, plan_directory, dump_
             raise AuditRunError('%s timed out after %s s' % (configuration.name, timeout)) from None
     seconds = time.perf_counter() - started
     text = raw_path.read_text(encoding='utf-8')
+    if MISMATCH_MARKER in text or exit_code == 3:
+        raise AuditMismatchError('%s printed %s (exit %d, output in %s)' % (configuration.name, MISMATCH_MARKER,
+                                                                           exit_code, raw_path))
     if exit_code != 0:
         raise AuditRunError('%s exited %d (output in %s)' % (configuration.name, exit_code, raw_path))
     summary = {'name': configuration.name, 'engine': configuration.engine, 'arguments': configuration.arguments,
@@ -159,7 +172,7 @@ def audit_hex_length(hex_length, binaries, plan_directory, engines, matrix='base
     expected_bits = bit_lengths_of(hex_length)
     trees = {bits: build_tree(bits) for bits in expected_bits}
     failures, summaries = [], []
-    tally = {'conservation': 0, 'exhaustive': 0, 'comparisons': 0, 'length_lines': 0}
+    tally = {'conservation': 0, 'exhaustive': 0, 'comparisons': 0, 'length_lines': 0, 'infrastructure_failures': 0}
     reference, groups, broken_groups = None, {}, set()
     production_engines = [engine for engine in ('production_cpu', 'production_gpu') if engine in binaries]
     for configuration in configurations(engines, matrix, shard_counts, production_engines):
@@ -168,6 +181,8 @@ def audit_hex_length(hex_length, binaries, plan_directory, engines, matrix='base
                                   raw_directory)
         except (AuditRunError, checks.AuditFormatError) as error:
             failures.append(str(error))
+            if not isinstance(error, AuditMismatchError):
+                tally['infrastructure_failures'] += 1
             if configuration.group:
                 broken_groups.add(configuration.group)
             continue
@@ -192,6 +207,7 @@ def audit_hex_length(hex_length, binaries, plan_directory, engines, matrix='base
     for group, parts in groups.items():
         if group in broken_groups:
             failures.append('%s: not combined, a shard did not run to completion' % group)
+            tally['infrastructure_failures'] += 1
             continue
         group_failures = checks.shard_group_failures(group, parts)
         if group_failures:
@@ -230,6 +246,13 @@ def compare_with_reference(configuration, reference, audits, trees, tally):
             failures += checks.record_differences(label, reference[bits], audits[bits])
         tally['comparisons'] += 1
     return failures
+
+
+def negative_control_outcome(failures, tally):
+    """Detected only when some failure is a check failure (conservation, comparison, audit_mismatch), not a timeout,
+    a crash or a shard group left uncombined because of one."""
+    detected = len(failures) > tally.get('infrastructure_failures', 0)
+    return 'negative_control_detected' if detected else 'negative_control_missed'
 
 
 def parse_build_identity(text):
@@ -309,7 +332,7 @@ def command_run(arguments):
                                                       arguments.timeout, pathlib.Path(arguments.raw_dir))
         plan_audit.confirm_unchanged(private_directory, verified)
     if arguments.negative_control:
-        outcome = 'negative_control_detected' if failures else 'negative_control_missed'
+        outcome = negative_control_outcome(failures, tally)
     else:
         outcome = 'fail' if failures else 'pass'
     record.update({'configurations': summaries, 'checks': tally, 'failures': failures, 'outcome': outcome})

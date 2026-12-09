@@ -21,7 +21,10 @@
  *
  * Node lines (--dump-nodes, --sample-nodes) feed the prune oracle (experiments/dual_lattice/prune_oracle.py). A dual
  * line carries K (the level's modulus exponent), the node's prefix and the 0-based plan-file index of the first
- * window that fails, recomputed here from the node's frame exactly as search_node_begin computed the decision; a
+ * window that fails. That index comes from an audit-side recomputation (depth_stats_dual_window, a copy of the
+ * target of search_node_begin and the window loop of search_dual_pass; the production code is not touched), and
+ * the audit cross-checks the copy against the production decision (frame->dual_ok) on every examined child of a
+ * dual-active node: any disagreement is counted as a mismatch, printed as `audit_mismatch` and fails the run. A
  * two_adic line carries the child's prefix as search_child computed it. Sampling keeps a node iff the depth's shift
  * s is 0 or mix(hash XOR seed) >> (64 - s) == 0, so the emitted set depends only on (seed, B, depth, lo) and is the
  * same for the CPU, the GPU, any shard split and any resume or re-run.
@@ -47,6 +50,7 @@ typedef struct {
     uint64_t hash_xor, hash_sum;            /* over examined nodes */
     uint64_t linear_examined, linear_descended;
     uint64_t emitted;                       /* node lines written for this depth (credited work only) */
+    uint64_t mismatch;                      /* children where depth_stats_dual_window disagrees with dual_ok */
 } depth_record;
 
 typedef struct {
@@ -134,7 +138,12 @@ DUAL_HD static inline int depth_stats_dual_window(const length_plan *plan, const
     const residue_t lo_residue = search_plain_residue(&level->context, lo);
     residue_t base = residue_sub_mod(&level->context, &target, &lo_residue);
     if (tables->offset_enabled) base = residue_sub_mod(&level->context, &base, &tables->dual_offset[index]);
+#if defined(DUAL_AUDIT_FAULT) && DUAL_AUDIT_FAULT == 7
+    const residue_t needed = base;      /* TEST ONLY (src/dual/audit.h): the copy forgets the child's digit */
+    (void)child;
+#else
     const residue_t needed = residue_sub_mod(&level->context, &base, &tables->dual_add[index][child]);
+#endif
     for (int window = 0; window < level->window_count; window++) {
         const residue_t product = montgomery_multiply(&level->context, &level->lambda_form[window], &needed);
         const residue_t shifted = residue_add_mod(&level->context, &product, &level->negabs[window]);
@@ -143,16 +152,39 @@ DUAL_HD static inline int depth_stats_dual_window(const length_plan *plan, const
     return -1;
 }
 
-/* Fills a node line for child `child` of the node in `frame` (out: the child frame search_child wrote). */
+/* The node's lo from the caller's lo after search_child: the child's set mask cleared (its bits were clear in the
+ * node's lo; the forced orbit only matters at level 0, which has no dual level). */
+DUAL_HD static inline void depth_stats_node_lo(const length_plan *plan, int depth, int child, const wide_t *lo,
+                                               wide_t *node_lo)
+{
+    *node_lo = *lo;
+    wide_and_not(node_lo, &plan->set_mask[depth][child]);
+}
+
+/* 1 when the audit-side window recomputation agrees with the production dual decision for this child: a failing
+ * window exists exactly when frame->dual_ok[child] is 0. Always 1 for a node without the dual test. */
+DUAL_HD static inline int depth_stats_dual_agrees(const length_plan *plan, const search_tables *tables,
+                                                  const search_frame *frame, int depth, int child, const wide_t *lo)
+{
+    if (!frame->dual_active) return 1;
+    wide_t node_lo;
+    depth_stats_node_lo(plan, depth, child, lo, &node_lo);
+    return (depth_stats_dual_window(plan, tables, frame, depth, child, &node_lo) >= 0) == !frame->dual_ok[child];
+}
+
+/* Fills a node line for child `child` of the node in `frame` (out: the child frame search_child wrote; lo: the
+ * caller's lo after the call). */
 DUAL_HD static inline void depth_stats_node_fields(node_record *node, const length_plan *plan,
                                                    const search_tables *tables, const search_frame *frame,
                                                    const search_frame *out, int depth, int child, const wide_t *lo)
 {
     node->window = node->exponent = node->prefix = -1;
     if (node->outcome == DEPTH_OUTCOME_DUAL) {
+        wide_t node_lo;
+        depth_stats_node_lo(plan, depth, child, lo, &node_lo);
         node->exponent = plan->dual[plan->dual_index[depth]].exponent;
         node->prefix = frame->prefix;
-        node->window = depth_stats_dual_window(plan, tables, frame, depth, child, lo);
+        node->window = depth_stats_dual_window(plan, tables, frame, depth, child, &node_lo);
     } else if (node->outcome == DEPTH_OUTCOME_TWO_ADIC) {
         node->prefix = out->prefix;
     }
@@ -176,6 +208,7 @@ DUAL_HD static inline void depth_record_merge(depth_record *into, const depth_re
     into->linear_examined += part->linear_examined;
     into->linear_descended += part->linear_descended;
     into->emitted += part->emitted;
+    into->mismatch += part->mismatch;
 }
 
 #endif

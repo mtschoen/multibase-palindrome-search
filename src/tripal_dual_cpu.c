@@ -29,7 +29,7 @@
  *
  * Output per bit length: HIT <decimal> lines, then
  *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1>
- * Exit status 0, or 2 on a usage, plan or incomplete-length error.
+ * Exit status 0, or 2 on a usage, plan or incomplete-length error, or 3 when an audit run printed audit_mismatch.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS 1   /* Windows CRT: plain fopen/snprintf are fine here */
@@ -85,11 +85,10 @@ int main(int argc, char **argv)
 {
     long hex_from, hex_to, cut = SEARCH_DEFAULT_CUT, task_cap = SEARCH_DEFAULT_TASK_CAP, weak = 0;
     const char *plan_directory = NULL;
-    int diagnostics = 0, depth_stats_enabled = 0, dump_nodes = 0;
+    int diagnostics = 0;
     search_options options = {1, 1, 0, 0, {{0}}};
-    sample_plan sample;
-    memset(&sample, 0, sizeof sample);
-    sample_plan_defaults(&sample);
+    audit_options audit_flags;
+    audit_options_init(&audit_flags);
     search_audit_announce_fault();
     if (argc == 2 && !strcmp(argv[1], "--build-identity")) {
         search_audit_print_build(stdout);
@@ -100,18 +99,17 @@ int main(int argc, char **argv)
     for (int index = 3; index < argc; index++) {
         const char *flag = argv[index];
         const char *value = index + 1 < argc ? argv[index + 1] : NULL;
+        const int audit_flag = audit_options_parse(&audit_flags, flag, value);
+        if (audit_flag < 0) return usage();
+        if (audit_flag) {
+            index += audit_flag - 1;
+            continue;
+        }
         if (!strcmp(flag, "--no-prune")) options.prune_enabled = 0;
         else if (!strcmp(flag, "--no-mod11")) options.mod11_enabled = 0;
         else if (!strcmp(flag, "--diagnostics")) diagnostics = 1;
-        else if (!strcmp(flag, "--depth-stats")) depth_stats_enabled = 1;
-        else if (!strcmp(flag, "--dump-nodes")) depth_stats_enabled = dump_nodes = 1;
         else if (!value) return usage();
         else if (!strcmp(flag, "--plan-dir")) plan_directory = value, index++;
-        else if (!strcmp(flag, "--sample-nodes") && value[0] >= '0' && value[0] <= '9') {
-            sample.enabled = depth_stats_enabled = dump_nodes = 1;
-            sample.seed = strtoull(value, NULL, 10);
-            index++;
-        } else if (!strcmp(flag, "--sample-rates") && !sample_plan_parse(&sample, value)) index++;
         else if (!strcmp(flag, "--weak") && !parse_count(value, 1, DUAL_DECIMAL_DIGITS, &weak)) index++;
         else if (!strcmp(flag, "--cut") && !parse_count(value, 0, DUAL_MAX_LEVELS, &cut)) index++;
         else if (!strcmp(flag, "--task-cap") && !parse_count(value, 1, 1L << 30, &task_cap)) index++;
@@ -120,7 +118,10 @@ int main(int argc, char **argv)
             index++;
         } else return usage();
     }
+    if (audit_options_check(&audit_flags)) return usage();
     options.weak = (int)weak;
+    const int depth_stats_enabled = audit_flags.depth_stats, dump_nodes = audit_flags.dump_nodes;
+    const sample_plan sample = audit_flags.sample;
     length_plan *plan = malloc(sizeof *plan);
     search_tables *tables = malloc(sizeof *tables);
     search_audit *audit = depth_stats_enabled ? calloc(1, sizeof *audit) : NULL;
@@ -153,6 +154,7 @@ int main(int argc, char **argv)
         free(printer.list);
         if (!result.complete) status = 2;
     }
+    if (audit && audit->mismatches) status = 3;     /* audit_mismatch lines were printed */
     free(plan);
     free(tables);
     free(audit);

@@ -10,12 +10,11 @@
  *
  * Usage: tripal_dual_cuda <hex_from> <hex_to> [--plan-dir DIR] [--device N] [--shard K/M] [--frontier-depth D]
  *        [--cut C] [--task-cap N] [--buffer-capacity N] [--node-budget N] [--weak J] [--offset c] [--no-prune]
- *        [--no-mod11] [--diagnostics] [--depth-stats] [--dump-nodes]
+ *        [--no-mod11] [--diagnostics] [audit flags: src/dual/audit.h]
  *
- *   --plan-dir, --cut, --task-cap, --weak, --offset, --no-prune, --no-mod11, --diagnostics, --depth-stats,
- *   --dump-nodes, --sample-nodes, --sample-rates, --build-identity: as tripal_dual_cpu (the audit records of a sharded run cover the shard, as
- *   its counts do; with --depth-stats each length also prints `audit_frontier B= depth= total=`, the frontier
- *   every shard of a split must share, total counted before the shard filter)
+ *   --plan-dir, --cut, --task-cap, --weak, --offset, --no-prune, --no-mod11, --diagnostics and the audit flags: as
+ *   tripal_dual_cpu (a sharded run's audit records cover the shard; with --depth-stats each length also prints
+ *   `audit_frontier B= depth= total=`, the frontier all shards share, total counted before the shard filter)
  *   --device N           CUDA device (default 0)
  *   --shard K/M          search only the frontier subtrees whose index is K mod M; shard 0 also counts the nodes
  *                        the host examined above the frontier, so the M shards sum to the whole length
@@ -27,7 +26,7 @@
  * Output per bit length: HIT <decimal> lines (ascending), then
  *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1> cut=<c> [shard=K/M]
  * cut is the task cut the counts used (0: serial). complete=0 (no HIT lines) when even cut 1 exceeds the task cap.
- * Exit status 0, or 2 on a usage, plan or incomplete-length error.
+ * Exit status 0, or 2 on a usage, plan or incomplete-length error, or 3 when an audit run printed audit_mismatch.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS 1   /* Windows CRT: plain sscanf and strcpy are fine here */
@@ -192,7 +191,7 @@ static void run_items(device_search *device, const frontier_item *items, size_t 
             device->totals, device->hits, device->hit_count, device->hit_capacity, device->resumed,
             device->resumed_count, device->resumed_capacity, audit->device);
     } else {
-        const kernel_audit none = {NULL, NULL, NULL, 0};
+        const kernel_audit none = {};
         subtree_kernel<false><<<blocks, DUAL_CUDA_BLOCK_SIZE>>>(
             device->plan, device->tables, device->items, (unsigned)count, device->cut, device->node_budget,
             device->totals, device->hits, device->hit_count, device->hit_capacity, device->resumed,
@@ -393,11 +392,10 @@ int main(int argc, char **argv)
 {
     long hex_from, hex_to, number, device = 0, weak = 0;
     const char *plan_directory = NULL;
-    int diagnostics = 0, depth_stats_enabled = 0, dump_nodes = 0;
+    int diagnostics = 0, mismatched = 0;
     search_options search = {1, 1, 0, 0, {{0}}};
-    sample_plan sample;
-    memset(&sample, 0, sizeof sample);
-    sample_plan_defaults(&sample);
+    audit_options audit_flags;
+    audit_options_init(&audit_flags);
     dual_cuda_options options = {SEARCH_DEFAULT_CUT, SEARCH_DEFAULT_TASK_CAP, -1, 0, 1,
                                  DUAL_CUDA_DEFAULT_BUFFER_CAPACITY, DUAL_CUDA_DEFAULT_NODE_BUDGET};
     search_audit_announce_fault();
@@ -410,18 +408,17 @@ int main(int argc, char **argv)
     for (int index = 3; index < argc; index++) {
         const char *flag = argv[index];
         const char *value = index + 1 < argc ? argv[index + 1] : NULL;
+        const int audit_flag = audit_options_parse(&audit_flags, flag, value);
+        if (audit_flag < 0) return usage();
+        if (audit_flag) {
+            index += audit_flag - 1;
+            continue;
+        }
         if (!strcmp(flag, "--no-prune")) search.prune_enabled = 0;
         else if (!strcmp(flag, "--no-mod11")) search.mod11_enabled = 0;
         else if (!strcmp(flag, "--diagnostics")) diagnostics = 1;
-        else if (!strcmp(flag, "--depth-stats")) depth_stats_enabled = 1;
-        else if (!strcmp(flag, "--dump-nodes")) depth_stats_enabled = dump_nodes = 1;
         else if (!value) return usage();
         else if (!strcmp(flag, "--plan-dir")) plan_directory = value, index++;
-        else if (!strcmp(flag, "--sample-nodes") && value[0] >= '0' && value[0] <= '9') {
-            sample.enabled = depth_stats_enabled = dump_nodes = 1;
-            sample.seed = strtoull(value, NULL, 10);
-            index++;
-        } else if (!strcmp(flag, "--sample-rates") && !sample_plan_parse(&sample, value)) index++;
         else if (!strcmp(flag, "--device") && !parse_count(value, 0, 255, &device)) index++;
         else if (!strcmp(flag, "--shard") && !parse_shard(value, &options.shard_index, &options.shard_count)) index++;
         else if (!strcmp(flag, "--frontier-depth") && !parse_count(value, 0, DUAL_MAX_LEVELS, &number)) {
@@ -446,8 +443,9 @@ int main(int argc, char **argv)
         } else return usage();
     }
     search.weak = (int)weak;
-    if (depth_stats_enabled) search_audit_print_build(stdout);
-    if (sample.enabled) sample_plan_print(stdout, &sample);
+    if (audit_options_check(&audit_flags)) return usage();
+    if (audit_flags.depth_stats) search_audit_print_build(stdout);
+    if (audit_flags.sample.enabled) sample_plan_print(stdout, &audit_flags.sample);
     CUDA_CHECK(cudaSetDevice((int)device));
     length_plan *plan = (length_plan *)malloc(sizeof *plan);
     search_tables *tables = (search_tables *)malloc(sizeof *tables);
@@ -462,16 +460,14 @@ int main(int argc, char **argv)
         if (search.prune_enabled && (status = search_plan_load(plan, plan_directory)) != 0) break;
         search_tables_build(tables, plan, &search);
         dual_cuda_result result;
-        cuda_audit *audit = depth_stats_enabled ? new cuda_audit() : NULL;
-        if (audit && dump_nodes) {
+        cuda_audit *audit = audit_flags.depth_stats ? new cuda_audit() : NULL;
+        if (audit && audit_flags.dump_nodes) {
             audit->dump = true;
             audit->host.node_dump = stdout;
-            audit->host.sample = sample;
+            audit->host.sample = audit_flags.sample;
         }
         if (dual_cuda_search_length_audited(plan, tables, &options, &result, audit)) status = 2;
-        for (size_t index = 0; audit && index < audit->nodes.size(); index++) {
-            search_audit_print_node(stdout, bits, &audit->nodes[index]);
-        }
+        if (audit) audit_print_nodes(audit, bits);
         if (result.complete) {
             for (size_t index = 0; index < result.hit_count; index++) printf("HIT %s\n", result.hits[index]);
         }
@@ -490,9 +486,8 @@ int main(int argc, char **argv)
                    result.frontier_depth, result.frontier_items, result.launches, result.overflow_reruns);
         }
         if (audit) {
-            search_audit_print(stdout, plan, result.cut_used, &audit->host.stats);
-            printf("audit_frontier B=%d depth=%d total=%zu\n", bits, result.frontier_depth, result.frontier_total);
-            if (dump_nodes) search_audit_print_samples(stdout, plan, &audit->host.stats, result.complete);
+            mismatched |= audit_print_length(audit, plan, result.cut_used, result.frontier_depth,
+                                             result.frontier_total, result.complete);
         }
         delete audit;
         fflush(stdout);
@@ -501,5 +496,5 @@ int main(int argc, char **argv)
     }
     free(plan);
     free(tables);
-    return status;
+    return mismatched ? 3 : status;
 }

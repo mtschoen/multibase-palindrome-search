@@ -10,6 +10,7 @@ bin/dual_lattice/parity_plans (dumped by test_parity_cpu).
 
 import collections
 import hashlib
+import json
 import pathlib
 import subprocess
 import sys
@@ -26,27 +27,30 @@ PLAN_ROOT = ROOT / 'bin' / 'dual_lattice' / 'parity_plans'
 PLANS = PLAN_ROOT / '1-30'
 CPU_WRONG_PRUNE = audit.AUDIT_ROOT / ('tripal_dual_cpu_fault6' + SUFFIX)
 GPU_WRONG_PRUNE = audit.AUDIT_ROOT / ('tripal_dual_cuda_fault6' + SUFFIX)
+CPU_WINDOW_COPY = audit.AUDIT_ROOT / ('tripal_dual_cpu_fault7' + SUFFIX)
+GPU_WINDOW_COPY = audit.AUDIT_ROOT / ('tripal_dual_cuda_fault7' + SUFFIX)
 SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c',
            'src/dual/audit.c']
 TIMEOUT = 300    # a hang guard, never an assertion about speed
 TINY = ['--frontier-depth', '0', '--node-budget', '7', '--buffer-capacity', '16']
 # Keep about half of the nodes at every depth of hex 30, so sampling really selects.
 HALF = ['--sample-rates', ','.join('%d=1' % depth for depth in range(1, 16))]
-GPU_READY = audit.GPU_BINARY.exists() and GPU_WRONG_PRUNE.exists()
+GPU_READY = audit.GPU_BINARY.exists() and GPU_WRONG_PRUNE.exists() and GPU_WINDOW_COPY.exists()
 
 
 def setUpModule():
     if not PLANS.exists():
         raise unittest.SkipTest('parity plans not present (run test_parity_cpu once)')
     stamp = '-DDUAL_SOURCE_IDENTITY=' + source_identity.source_identity('cpu')
-    for output, defines in ((audit.CPU_BINARY, []), (CPU_WRONG_PRUNE, ['-DDUAL_AUDIT_FAULT=6'])):
+    for output, defines in ((audit.CPU_BINARY, []), (CPU_WRONG_PRUNE, ['-DDUAL_AUDIT_FAULT=6']),
+                            (CPU_WINDOW_COPY, ['-DDUAL_AUDIT_FAULT=7'])):
         compilation = subprocess.run(['clang', '-O2', '-Wall', '-Wextra', stamp, *defines, '-o', str(output), *SOURCES],
                                      cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT)
         if compilation.returncode != 0 or compilation.stderr:
             raise AssertionError('building %s failed:\n%s' % (output.name, compilation.stderr))
     if GPU_READY:
         expected = source_identity.source_identity('gpu')
-        for binary, fault in ((audit.GPU_BINARY, 0), (GPU_WRONG_PRUNE, 6)):
+        for binary, fault in ((audit.GPU_BINARY, 0), (GPU_WRONG_PRUNE, 6), (GPU_WINDOW_COPY, 7)):
             if audit.query_build_identity(binary) != (expected, fault):
                 raise AssertionError('%s is stale; rebuild with .\\build_cuda.bat audit' % binary.name)
 
@@ -127,9 +131,36 @@ class CpuEmitterTests(unittest.TestCase):
         self.assertEqual(node_set(run(audit.CPU_BINARY, 30, '--sample-nodes', '9', *all_rates).stdout), everything)
 
     def test_bad_sample_options_are_usage_errors(self):
-        for arguments in (['--sample-nodes', 'x'], ['--sample-rates', '3=64'], ['--sample-rates', '0=1'],
-                          ['--sample-rates', '3=1,']):
-            self.assertEqual(run(audit.CPU_BINARY, 5, *arguments, check=False).returncode, 2, arguments)
+        for arguments in (['--sample-nodes', 'x'], ['--sample-nodes', '1x'], ['--sample-nodes', '-1'],
+                          ['--sample-nodes', '18446744073709551616'], ['--sample-nodes', '1', '--sample-rates', '3=64'],
+                          ['--sample-nodes', '1', '--sample-rates', '0=1'], ['--sample-nodes', '1', '--sample-rates', '3=1,'],
+                          ['--sample-rates', '3=1'], ['--dump-nodes', '--sample-rates', '3=1']):
+            for binary in [audit.CPU_BINARY] + ([audit.GPU_BINARY] if GPU_READY else []):
+                self.assertEqual(run(binary, 5, *arguments, check=False).returncode, 2, (binary.name, arguments))
+        self.assertIn('seed=18446744073709551615',
+                      run(audit.CPU_BINARY, 5, '--sample-nodes', '18446744073709551615').stdout)
+
+    def test_window_copy_agrees_with_the_dual_decision_and_a_perturbed_copy_is_caught(self):
+        """Every examined child of a dual-active node is cross-checked; hex 20 has 60 dual prunes."""
+        clean = run(audit.CPU_BINARY, 20, '--depth-stats')
+        self.assertNotIn('audit_mismatch', clean.stdout)
+        perturbed = run(CPU_WINDOW_COPY, 20, '--depth-stats', check=False)
+        self.assertEqual(perturbed.returncode, 3)
+        self.assertRegex(perturbed.stdout, r'audit_mismatch node B=\d+ d=\d+ lo=[0-9a-f]+')
+
+    def test_failed_convert_never_checks_a_stale_converted_file(self):
+        with tempfile.TemporaryDirectory(dir=audit.AUDIT_ROOT) as directory:
+            raw = pathlib.Path(directory) / 'dump.txt'
+            raw.write_text(run(audit.CPU_BINARY, 20, '--dump-nodes').stdout, encoding='utf-8')
+            audits = pathlib.Path(directory) / 'audits.jsonl'
+            good = sample_audit.oracle_check(raw, PLANS, 'good', None, audits)
+            self.assertEqual(good['outcome'], 'pass')
+            self.assertTrue(raw.with_suffix('.jsonl').exists())          # a converted file from the good run
+            raw.write_text(raw.read_text(encoding='utf-8') + 'node B=77 d=1 outcome=dual\n', encoding='utf-8')
+            bad = sample_audit.oracle_check(raw, PLANS, 'bad', None, audits)
+            self.assertNotEqual(bad['convert_exit'], 0)
+            self.assertEqual(bad['outcome'], 'convert_failed')
+            self.assertFalse(raw.with_suffix('.jsonl').exists())
 
     def test_oracle_justifies_every_prune_of_small_lengths(self):
         for hex_length in (10, 20, 30):
@@ -206,6 +237,28 @@ class GpuEmitterTests(unittest.TestCase):
                                         '--output-dir', directory,
                                         '--record', str(pathlib.Path(directory) / 'records.jsonl')])
             self.assertEqual(status, 0)
+
+    def test_gpu_window_copy_is_cross_checked_on_device(self):
+        clean = run(audit.GPU_BINARY, 20, '--depth-stats', '--frontier-depth', '2')
+        self.assertNotIn('audit_mismatch', clean.stdout)
+        perturbed = run(GPU_WINDOW_COPY, 20, '--depth-stats', '--frontier-depth', '2', check=False)
+        self.assertEqual(perturbed.returncode, 3)
+        self.assertIn('audit_mismatch node B=', perturbed.stdout)
+
+    def test_both_audit_commands_detect_the_perturbed_window_copy(self):
+        with tempfile.TemporaryDirectory(dir=audit.AUDIT_ROOT) as directory:
+            record = str(pathlib.Path(directory) / 'records.jsonl')
+            enumeration = ['run', '--hex', '20', '--engine', 'gpu', '--plan-dir', str(PLANS), '--shards', '',
+                           '--gpu-binary', str(GPU_WINDOW_COPY), '--record', record, '--raw-dir', directory]
+            self.assertEqual(audit.main(enumeration), 2)
+            self.assertEqual(audit.main(enumeration + ['--negative-control']), 0)
+            oracle = ['run', '--hex', '20', '--plan-dir', str(PLANS), '--exhaustive', '--binary', str(GPU_WINDOW_COPY),
+                      '--output-dir', directory, '--record', record]
+            self.assertEqual(sample_audit.main(oracle), 2)
+            self.assertEqual(sample_audit.main(oracle + ['--negative-control']), 0)
+            entries = [json.loads(line) for line in pathlib.Path(record).read_text().splitlines()]
+            self.assertEqual([entry['outcome'] for entry in entries], ['negative_control_detected'] * 2)
+            self.assertTrue(all(any('audit_mismatch' in failure for failure in entry['failures']) for entry in entries))
 
     def test_sampled_audit_command_refuses_and_detects_a_wrong_prune_build(self):
         with tempfile.TemporaryDirectory(dir=audit.AUDIT_ROOT) as directory:

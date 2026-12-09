@@ -184,8 +184,15 @@ and `experiments.dual_lattice.test_enumeration_audit_native` (builds only the CP
 on a stale `audit` build and skips when it is absent).
 
 Prune oracle emitter. Node lines (`--dump-nodes`, or a sample with `--sample-nodes SEED [--sample-rates d=s,...]`)
-carry what `prune_oracle convert` passes on: `K=`, `window=` (0-based plan-file index of the first failing window,
-recomputed from the node's frame) and `prefix=` (the node's) on dual lines, `prefix=` (the child's) on two_adic lines.
+carry what `prune_oracle convert` passes on: `K=`, `window=` (0-based plan-file index of the first failing window) and
+`prefix=` (the node's) on dual lines, `prefix=` (the child's, as the search used it) on two_adic lines. `window=` comes
+from an audit-side recomputation (a copy of the decision's target and window loop; the production code is not
+touched), which is cross-checked against the production dual decision on every examined child of every dual-active
+node: a disagreement prints `audit_mismatch B= d= lo=`, the program exits 3 and both audit commands fail (fault 7
+perturbs the copy as the negative control). In exhaustive mode the CPU's discarded attempts (a cut whose task count
+overflowed, retried shallower) are emitted too, before the next `attempt` line; the oracle checks them as discarded
+decisions, and the `sample` counts cover only the final attempt. `--sample-nodes` takes an all-digit seed below 2^64,
+and `--sample-rates` is an error without it.
 A node at depth d is sampled iff s(d) = 0 or `mix(hash XOR seed) >> (64 - s(d)) == 0` (default s = 0 for d <= 8, 16
 deeper), so the CPU, the GPU, every shard split and every resume or re-run emit the same set. After a run the binary
 prints `sample B= d= emitted=` per depth (credited work only) and `sample-complete B=` for each complete length;

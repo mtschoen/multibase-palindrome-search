@@ -28,6 +28,8 @@ typedef struct {
     device_count *node_count;
     device_count node_capacity;
     sample_plan sample;                 /* which node lines to write */
+    node_record *mismatch_node;         /* the first audit_mismatch node of any launch */
+    device_count *mismatch_count;       /* audit_mismatch nodes over every launch, re-runs included */
 } kernel_audit;
 
 /* Records one examined child into the thread's local records and, with --dump-nodes, the node buffer. */
@@ -42,6 +44,11 @@ __device__ static inline void audit_device_observe(depth_record *local, const le
     node.outcome = depth_stats_outcome(plan, frame, depth, child, status);
     const uint64_t hash = depth_stats_hash(plan->bits, node.depth, &node.lo);
     depth_record_observe(&local[node.depth], node.outcome, hash, depth_stats_linear(&node.lo));
+    if (!depth_stats_dual_agrees(plan, tables, frame, depth, child, lo)) {
+        local[node.depth].mismatch++;
+        node.window = node.exponent = node.prefix = -1;
+        if (atomicAdd(audit->mismatch_count, 1ull) == 0) *audit->mismatch_node = node;
+    }
     if (audit->nodes && depth_stats_sampled(&audit->sample, node.depth, hash)) {
         depth_stats_node_fields(&node, plan, tables, frame, out, depth, child, lo);
         local[node.depth].emitted++;
@@ -65,6 +72,7 @@ __device__ static inline void audit_device_flush(const depth_record *local, int 
         atomicAdd((device_count *)&total->linear_examined, (device_count)record->linear_examined);
         atomicAdd((device_count *)&total->linear_descended, (device_count)record->linear_descended);
         if (record->emitted) atomicAdd((device_count *)&total->emitted, (device_count)record->emitted);
+        if (record->mismatch) atomicAdd((device_count *)&total->mismatch, (device_count)record->mismatch);
     }
 }
 
@@ -75,14 +83,19 @@ typedef struct {
     std::vector<node_record> nodes;     /* credited device node lines */
     kernel_audit device;
     size_t node_capacity;
+    device_count device_mismatches;     /* audit_mismatch nodes found on the device (copied by audit_device_free) */
+    node_record first_mismatch;
 } cuda_audit;
 
 /* Device buffers for one length; the node buffer starts at capacity entries. */
 static void audit_device_allocate(cuda_audit *audit, size_t capacity)
 {
     audit->node_capacity = audit->dump ? capacity : 0;
-    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample};
+    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample, NULL, NULL};
     CUDA_CHECK(cudaMalloc(&audit->device.stats, DEPTH_STATS_LEVELS * sizeof(depth_record)));
+    CUDA_CHECK(cudaMalloc(&audit->device.mismatch_node, sizeof(node_record)));
+    CUDA_CHECK(cudaMalloc(&audit->device.mismatch_count, sizeof(device_count)));
+    CUDA_CHECK(cudaMemset(audit->device.mismatch_count, 0, sizeof(device_count)));
     if (audit->dump) {
         CUDA_CHECK(cudaMalloc(&audit->device.nodes, audit->node_capacity * sizeof(node_record)));
         CUDA_CHECK(cudaMalloc(&audit->device.node_count, sizeof(device_count)));
@@ -95,7 +108,15 @@ static void audit_device_free(cuda_audit *audit)
     CUDA_CHECK(cudaFree(audit->device.stats));
     CUDA_CHECK(cudaFree(audit->device.nodes));
     CUDA_CHECK(cudaFree(audit->device.node_count));
-    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample};
+    CUDA_CHECK(cudaMemcpy(&audit->device_mismatches, audit->device.mismatch_count, sizeof(device_count),
+                          cudaMemcpyDeviceToHost));
+    if (audit->device_mismatches) {
+        CUDA_CHECK(cudaMemcpy(&audit->first_mismatch, audit->device.mismatch_node, sizeof(node_record),
+                              cudaMemcpyDeviceToHost));
+    }
+    CUDA_CHECK(cudaFree(audit->device.mismatch_node));
+    CUDA_CHECK(cudaFree(audit->device.mismatch_count));
+    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample, NULL, NULL};
 }
 
 /* Before every launch: a launch starts with empty records. */
@@ -135,6 +156,24 @@ static void audit_credit(cuda_audit *audit, device_count node_total)
         CUDA_CHECK(cudaMemcpy(audit->nodes.data() + start, audit->device.nodes, (size_t)node_total * sizeof(node_record),
                               cudaMemcpyDeviceToHost));
     }
+}
+
+/* The credited device node lines of one length. */
+static void audit_print_nodes(const cuda_audit *audit, int bits)
+{
+    for (size_t index = 0; index < audit->nodes.size(); index++) search_audit_print_node(stdout, bits, &audit->nodes[index]);
+}
+
+/* The audit lines after a length line: depth records, the frontier every shard must share (total counted before the
+ * shard filter), the sample trailers and any audit_mismatch. Returns 1 when a mismatch was found. */
+static int audit_print_length(const cuda_audit *audit, const length_plan *plan, int cut_used, int frontier_depth,
+                              size_t frontier_total, int complete)
+{
+    search_audit_print(stdout, plan, cut_used, &audit->host.stats);
+    printf("audit_frontier B=%d depth=%d total=%zu\n", plan->bits, frontier_depth, frontier_total);
+    if (audit->dump) search_audit_print_samples(stdout, plan, &audit->host.stats, complete);
+    if (audit->device_mismatches) search_audit_print_mismatch(plan->bits, &audit->first_mismatch);
+    return audit->host.mismatches || audit->device_mismatches;
 }
 
 #endif

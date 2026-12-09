@@ -7,9 +7,9 @@ rem tripal_dual_cuda always builds for sm_89 (RTX 4090) and sm_75 (RTX 2080 Ti).
 rem Pass check to also build and run the focused GPU regressions. The dual-lattice test reads the plans that
 rem python -B -m unittest experiments.dual_lattice.test_parity_cpu dumps under bin\dual_lattice\parity_plans.
 rem Pass audit to build only the enumeration-audit binaries under bin\dual_lattice\audit (nothing else is touched):
-rem tripal_dual_cuda_audit.exe (the normal program) and tripal_dual_cuda_fault1/2/3/5/6.exe (TEST ONLY fault
+rem tripal_dual_cuda_audit.exe (the normal program) and tripal_dual_cuda_fault1/2/3/5/6/7.exe (TEST ONLY fault
 rem injection, DUAL_AUDIT_FAULT in src\dual\audit.h: drop a frontier subtree, run one twice, drop a resumed item,
-rem replace one subtree with a copy of another, prune a child whose tests passed). Each is stamped with the source identity of the files it compiles
+rem replace one subtree with a copy of another, prune a child whose tests passed, perturb the audit window copy). Each is stamped with the source identity of the files it compiles
 rem (experiments\dual_lattice\source_identity.py), printed by --build-identity.
 
 where cl >nul 2>nul
@@ -41,11 +41,11 @@ if not defined SOURCE_IDENTITY (
 set "STAMP=-DDUAL_SOURCE_IDENTITY=%SOURCE_IDENTITY%"
 nvcc -O3 %DUAL_GENCODE% %STAMP% -o bin\dual_lattice\audit\tripal_dual_cuda_audit.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
 if errorlevel 1 exit /b 1
-for %%f in (1 2 3 5 6) do (
+for %%f in (1 2 3 5 6 7) do (
     nvcc -O3 %DUAL_GENCODE% %STAMP% -DDUAL_AUDIT_FAULT=%%f -o bin\dual_lattice\audit\tripal_dual_cuda_fault%%f.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
     if errorlevel 1 exit /b 1
 )
-echo built bin\dual_lattice\audit\tripal_dual_cuda_audit.exe and tripal_dual_cuda_fault1/2/3/5/6.exe source %SOURCE_IDENTITY%
+echo built bin\dual_lattice\audit\tripal_dual_cuda_audit.exe and tripal_dual_cuda_fault1/2/3/5/6/7.exe source %SOURCE_IDENTITY%
 exit /b 0
 
 :production

@@ -12,9 +12,10 @@
 #                        bin/dual_lattice/plans (see experiments/dual_lattice)
 #   sh build.sh audit    build only the enumeration-audit CPU binaries under
 #                        bin/dual_lattice/audit: tripal_dual_cpu_audit (the
-#                        normal program) and tripal_dual_cpu_fault4/6 (TEST ONLY
-#                        fault injection, DUAL_AUDIT_FAULT in src/dual/audit.h:
-#                        a skipped child, a wrong prune), stamped with the
+#                        normal program) and tripal_dual_cpu_fault4/6/7 (TEST
+#                        ONLY fault injection, DUAL_AUDIT_FAULT in src/dual/audit.h:
+#                        a skipped child, a wrong prune, a perturbed audit window
+#                        recomputation), stamped with the
 #                        source identity (experiments/dual_lattice/source_identity.py)
 set -eu
 
@@ -41,13 +42,18 @@ if [ "${1:-}" = "audit" ]; then
     AUDIT="$BIN/dual_lattice/audit"
     mkdir -p "$AUDIT"
     # the exact sources compiled, hashed (experiments/dual_lattice/source_identity.py) and printed by --build-identity
-    IDENTITY=$("${PYTHON:-python}" -B -m experiments.dual_lattice.source_identity cpu | tr -d '\r')
+    IDENTITY=$("${PYTHON:-python}" -B -m experiments.dual_lattice.source_identity cpu) || {
+        echo "could not compute the source identity with ${PYTHON:-python}" >&2
+        exit 1
+    }
+    IDENTITY=$(printf '%s' "$IDENTITY" | tr -d '\r')
+    [ -n "$IDENTITY" ] || { echo "empty source identity" >&2; exit 1; }
     STAMP="-DDUAL_SOURCE_IDENTITY=$IDENTITY"
     "$CC" $CFLAGS "$STAMP" -o "$AUDIT/tripal_dual_cpu_audit$SUFFIX" $DUAL_CPU_SOURCES
-    for FAULT in 4 6; do
+    for FAULT in 4 6 7; do
         "$CC" $CFLAGS "$STAMP" -DDUAL_AUDIT_FAULT=$FAULT -o "$AUDIT/tripal_dual_cpu_fault$FAULT$SUFFIX" $DUAL_CPU_SOURCES
     done
-    echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX and tripal_dual_cpu_fault4/6$SUFFIX, source $IDENTITY"
+    echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX and tripal_dual_cpu_fault4/6/7$SUFFIX, source $IDENTITY"
     exit 0
 fi
 

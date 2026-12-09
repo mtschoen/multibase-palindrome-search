@@ -11,6 +11,7 @@ import unittest
 
 from experiments.dual_lattice import enumeration_audit as audit
 from experiments.dual_lattice import enumeration_checks as checks
+from experiments.dual_lattice import oracle_sample_audit as sample_audit
 from experiments.dual_lattice import source_identity
 from experiments.dual_lattice.test_enumeration_audit import audit_of, pseudo_random_decision, simulate
 from experiments.dual_lattice.enumeration_tree import build_tree
@@ -155,6 +156,36 @@ class AuditFlowTests(unittest.TestCase):
     def test_shard_with_another_frontier_is_rejected(self):
         failures, _, _ = self.run_audit(frontier_override={'gpu_shards_2_adaptive_1': (4, 30)})
         self.assertTrue(any('gpu_shards_2_adaptive' in failure and 'frontier' in failure for failure in failures))
+
+
+class NegativeControlTests(unittest.TestCase):
+    """A negative control is detected only by a check failure, never by a timeout or a crash."""
+
+    def test_infrastructure_failures_do_not_count_as_detection(self):
+        stub = AuditFlowTests('test_faithful_runs_pass_including_flag_off_runs')
+        failures, _, tally = audit.audit_hex_length(30, {}, None, ['cpu', 'gpu'], 'base', (2,),
+                                                    run=stub.stub(failing=['gpu', 'gpu_shards_2_adaptive_0']))
+        self.assertEqual(len(failures), tally['infrastructure_failures'])
+        self.assertEqual(audit.negative_control_outcome(failures, tally), 'negative_control_missed')
+        tally['infrastructure_failures'] -= 1
+        self.assertEqual(audit.negative_control_outcome(failures, tally), 'negative_control_detected')
+
+    def test_audit_mismatch_is_a_detection_not_an_infrastructure_failure(self):
+        def run(configuration, *unused):
+            raise audit.AuditMismatchError('%s printed audit_mismatch' % configuration.name)
+        failures, _, tally = audit.audit_hex_length(30, {}, None, ['cpu'], 'base', (), run=run)
+        self.assertTrue(failures)
+        self.assertEqual(tally['infrastructure_failures'], 0)
+        self.assertEqual(audit.negative_control_outcome(failures, tally), 'negative_control_detected')
+
+    def test_oracle_negative_control_needs_an_unjustified_prune_or_a_mismatch(self):
+        timeout_only = {'failures': ['gpu timed out after 5 s'], 'runs': [], 'mismatch': False}
+        self.assertFalse(sample_audit.negative_control_detected(**timeout_only))
+        refused = {'failures': ['x'], 'runs': [{'counts': {'unjustified': 3}}], 'mismatch': False}
+        self.assertTrue(sample_audit.negative_control_detected(**refused))
+        incomplete = {'failures': ['x'], 'runs': [{'counts': {'unjustified': 0}}], 'mismatch': False}
+        self.assertFalse(sample_audit.negative_control_detected(**incomplete))
+        self.assertTrue(sample_audit.negative_control_detected(failures=['m'], runs=[], mismatch=True))
 
 
 if __name__ == '__main__':

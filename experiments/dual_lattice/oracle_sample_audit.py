@@ -19,7 +19,8 @@ lines must equal the unsharded run's (the sample depends only on seed, B, depth 
 all four bit lengths of the hex length (the oracle's `native_dump.complete`), and each run records the SHA-256 of
 the dump file's bytes next to the oracle's hash of its joined lines. --exhaustive emits every
 node (--dump-nodes) instead of a sample. Exit 0 when the oracle passed every dump (or, with --negative-control,
-refused one), 1 otherwise, 2 when refused before running.
+refused one: an unjustified prune or an audit_mismatch, not a timeout or crash), 1 otherwise, 2 when refused before
+running. Each invocation writes its dumps and converted files to a fresh directory under --output-dir.
 """
 
 import argparse
@@ -27,6 +28,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 
 from experiments.dual_lattice import enumeration_audit as audit
@@ -60,18 +62,33 @@ def run_dump(binary, hex_length, plan_directory, emit_arguments, extra, raw_path
             exit_code = subprocess.run(command, stdout=raw_file, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             raise audit.AuditRunError('%s timed out after %s s' % (raw_path.name, timeout)) from None
+    text = raw_path.read_text(encoding='utf-8')
+    if audit.MISMATCH_MARKER in text or exit_code == 3:
+        raise audit.AuditMismatchError('%s printed %s (exit %d)' % (raw_path.name, audit.MISMATCH_MARKER, exit_code))
     if exit_code != 0:
         raise audit.AuditRunError('%s exited %d' % (raw_path.name, exit_code))
-    return raw_path.read_text(encoding='utf-8'), round(time.perf_counter() - started, 3)
+    return text, round(time.perf_counter() - started, 3)
 
 
 def oracle_check(raw_path, plan_directory, source, brute_force_below, oracle_audit_file, allow_empty=False):
     """Convert one dump and check it with the oracle's command line; returns a summary of the oracle's audit record.
-    allow_empty is for shard dumps only: a shard may hold no subtree, and the union check covers it."""
+    allow_empty is for shard dumps only: a shard may hold no subtree, and the union check covers it. The converted
+    file is removed first, so a stale converted file from an earlier run can never be checked: when convert writes
+    nothing (it could not parse the dump) the outcome is convert_failed and check does not run. A convert that wrote
+    its output but reported problems (exit 1: an incomplete dump or a fault build) still gets checked, and the caller
+    fails the dump on the non-zero convert_exit."""
     converted = raw_path.with_suffix('.jsonl')
+    converted.unlink(missing_ok=True)
     convert = subprocess.run([sys.executable, '-B', '-m', 'experiments.dual_lattice.prune_oracle', 'convert',
                               '--native', str(raw_path), '--output', str(converted), '--source', source],
                              cwd=audit.REPOSITORY_ROOT, capture_output=True, text=True)
+    base = {'source': source, 'convert_exit': convert.returncode, 'dump_file_sha256': sha256_of(raw_path),
+            'convert_output': (convert.stdout + convert.stderr).strip()[-400:]}
+    if not converted.exists():
+        converted.unlink(missing_ok=True)
+        return {**base, 'check_exit': None, 'outcome': 'convert_failed', 'counts': {}, 'complete': [],
+                'native_dump': None, 'oracle_dump_sha256': None, 'completeness_problems': None,
+                'nodes_sha256': None, 'check_tail': base['convert_output'].splitlines()[-1:]}
     command = [sys.executable, '-B', '-m', 'experiments.dual_lattice.prune_oracle', 'check', '--nodes',
                str(converted), '--plan-dir', str(plan_directory), '--audit-file', str(oracle_audit_file)]
     if brute_force_below:
@@ -82,14 +99,13 @@ def oracle_check(raw_path, plan_directory, source, brute_force_below, oracle_aud
     lines = oracle_audit_file.read_text(encoding='utf-8').splitlines() if oracle_audit_file.exists() else []
     record = json.loads(lines[-1]) if lines and check.returncode in (0, 1) else {}
     native_dump = record.get('native_dump') or {}
-    return {'source': source, 'convert_exit': convert.returncode, 'check_exit': check.returncode,
-            'dump_file_sha256': sha256_of(raw_path), 'oracle_dump_sha256': native_dump.get('dump_sha256'),
-            'complete': native_dump.get('complete') or [],
+    return {**base, 'check_exit': check.returncode, 'native_dump': record.get('native_dump'),
+            'oracle_dump_sha256': native_dump.get('dump_sha256'), 'complete': native_dump.get('complete') or [],
             'outcome': record.get('outcome', 'error'), 'counts': {key: value for key, value in
                                                                   record.get('counts', {}).items()
                                                                   if not isinstance(value, dict)},
             'completeness_problems': record.get('completeness_problems'),
-            'nodes_sha256': record.get('nodes_sha256'), 'convert_output': convert.stdout.strip()[-400:],
+            'nodes_sha256': record.get('nodes_sha256'),
             'check_tail': check.stdout.strip().splitlines()[-1:] or check.stderr.strip().splitlines()[-1:]}
 
 
@@ -103,10 +119,17 @@ def completion_failures(name, result, expected_bits):
     return []
 
 
+def negative_control_detected(failures, runs, mismatch):
+    """A fault build is detected only by what the audit checks: an unjustified prune or an audit_mismatch, never by
+    a timeout, a crash or an incomplete dump."""
+    return bool(failures) and (mismatch or any(run.get('counts', {}).get('unjustified', 0) for run in runs))
+
+
 def sample_audit(hex_length, binary, plan_directory, emit_arguments, shard_counts, brute_force_below, timeout,
                  output_directory, label):
-    """Runs the dumps and the oracle. Returns (failures, runs)."""
+    """Runs the dumps and the oracle in a fresh run directory under output_directory. Returns (failures, runs)."""
     failures, runs = [], []
+    output_directory = pathlib.Path(tempfile.mkdtemp(prefix='hex%d_%s_' % (hex_length, label), dir=output_directory))
     oracle_audit_file = output_directory / 'oracle_audits.jsonl'
     whole_raw = output_directory / ('hex%d_%s.txt' % (hex_length, label))
     whole_text, seconds = run_dump(binary, hex_length, plan_directory, emit_arguments, [], whole_raw, timeout)
@@ -131,6 +154,8 @@ def sample_audit(hex_length, binary, plan_directory, emit_arguments, shard_count
                        'raw_output': relative_to_repository(raw)})
         runs.append(result)
         failures += completion_failures(name, result, bit_lengths_of(hex_length))
+        if result['convert_exit'] != 0:
+            failures.append('%s: convert exited %s (%s)' % (name, result['convert_exit'], result['convert_output']))
         if result['outcome'] != 'pass':
             failures.append('%s: oracle outcome %s (%s)' % (name, result['outcome'], result['check_tail']))
     return failures, runs
@@ -181,9 +206,13 @@ def command_run(arguments):
                                           arguments.engine)
         except audit.AuditRunError as error:
             failures, runs = [str(error)], []
+            mismatch = isinstance(error, audit.AuditMismatchError)
+        else:
+            mismatch = False
         plan_audit.confirm_unchanged(private_directory, verified)
     if arguments.negative_control:
-        outcome = 'negative_control_detected' if failures else 'negative_control_missed'
+        detected = negative_control_detected(failures, runs, mismatch)
+        outcome = 'negative_control_detected' if detected else 'negative_control_missed'
     else:
         outcome = 'fail' if failures else 'pass'
     record.update({'runs': runs, 'failures': failures, 'outcome': outcome})
