@@ -100,6 +100,28 @@ class ConverterTests(unittest.TestCase):
         record = json.loads(audit.read_text(encoding="utf-8"))
         self.assertGreater(record["counts"]["brute_forced"], 0)
 
+    def test_optional_window_and_prefix_fields_pass_through(self):
+        walk = self.walks[48]
+        lines = []
+        for entry in walk.prunes:
+            if entry["rule"] != "dual":
+                continue
+            value = walk.structure.node_value(entry["digits"], entry["depth"] + 1)
+            lines.append("node B=48 d=%d lo=%x outcome=dual window=%d K=%d prefix=%d" % (
+                entry["depth"] + 1, value, entry["window"], entry["modulus_exponent"],
+                entry["prefix"]))
+        records, _ = convert_lines(lines)
+        self.assertTrue(records)
+        summary = self.check(records)
+        self.assertEqual(summary["outcome"], "pass", summary["failures"])
+        self.assertEqual(summary["dual_without_window"], 0)
+        self.assertEqual(summary["named_window_not_firing"], 0)
+        wrong = dict(records[0], window=records[0]["window"] + 50, prefix=records[0]["prefix"] + 1)
+        summary = self.check([wrong])
+        self.assertEqual(summary["named_window_not_firing"], 1)
+        self.assertEqual(summary["inconsistent_prefix"], 1)
+        self.assertEqual(summary["outcome"], "fail")
+
     def test_malformed_dump_lines_raise(self):
         with self.assertRaises(ValueError):
             convert_lines(["node B=40 d=2 outcome=dual"])

@@ -8,8 +8,10 @@ print, per examined child,
 where d = (level the child sets) + 1, so the oracle's depth is d - 1, and lo
 is the child's value. Pruning outcomes become one oracle record each (see
 prune_oracle.py for the format); descend and accept lines are not prunes.
-The dump names no window and no prefix, so dual records carry neither (the
-oracle then takes K from the plan and skips the named-window report).
+Optional fields window=<i> (first firing window, plan-file order), K=<k>
+and prefix=<p> (the decimal prefix the search used) pass through to the
+record when present. Without them the oracle takes K from the plan and skips
+the named-window and prefix reports.
 Every other line (attempt, audit, depth, length, HIT) is ignored.
 
 This reads only the dump's text format; it shares no code with the search.
@@ -17,6 +19,7 @@ This reads only the dump's text format; it shares no code with the search.
 
 RULE_OF_OUTCOME = {"dual": "dual", "two_adic": "two_adic", "leaf_reject": "leaf"}
 NOT_PRUNES = ("descend", "accept")
+OPTIONAL_FIELDS = (("window", "window"), ("K", "modulus_exponent"), ("prefix", "prefix"))
 
 
 def parse_node_line(line):
@@ -51,6 +54,9 @@ def record_of_node(fields, source=None):
     digits = "".join("%x" % ((value >> (4 * digit)) & 15) for digit in range(node_depth))
     record = {"bits": bits, "depth": node_depth - 1, "digits": digits,
               "rule": RULE_OF_OUTCOME[outcome], "lo": "%x" % value}
+    for native_key, record_key in OPTIONAL_FIELDS:
+        if native_key in fields:
+            record[record_key] = int(fields[native_key])
     if source is not None:
         record["source"] = source
     return record
