@@ -19,6 +19,11 @@ The script installs FLINT, GMP and MPFR development packages if needed, clones
 the pinned commit into `bin/reference/palindromes-2-10-16/`, builds
 `engine/tripal` with `make native`, and checks that the binary has FLINT.
 
+The script also builds a second copy in `bin/reference/patched/` with
+`reference_plan_dump.patch` applied (`TP_PLANDUMP=<path>` writes the dual
+windows; counts are unchanged). See `plan_format.md`, and check a plan with
+`python -B -m experiments.dual_lattice.verify_plan <plan>`.
+
 ## Rule
 
 His source, builds and run outputs stay under the ignored `bin/` directory.

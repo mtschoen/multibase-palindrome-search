@@ -49,5 +49,18 @@ if printf '%s' "${probe_output}" | grep -q -- "--dual needs a FLINT build"; then
     exit 1
 fi
 
+# Second build: a local clone of the same pinned commit with the plan-dump patch applied. The unpatched build
+# above is left untouched.
+patched_directory="${repository_root}/bin/reference/patched"
+if [ ! -d "${patched_directory}/.git" ]; then
+    git clone --quiet "${reference_directory}" "${patched_directory}"
+fi
+git -C "${patched_directory}" checkout --quiet "${REFERENCE_SHA}"
+git -C "${patched_directory}" checkout --quiet -- .
+git -C "${patched_directory}" apply "${script_directory}/reference_plan_dump.patch"
+make -C "${patched_directory}/engine" native \
+    NATIVE_FLAGS="-march=native -funroll-loops -D_GNU_SOURCE"
+
 flint_version="$(grep -m1 -E '^#define FLINT_VERSION' /usr/include/flint/flint.h | sed -E 's/.*"([^"]+)".*/\1/')"
 echo "reference engine ready: ${engine_directory}/tripal (FLINT ${flint_version:-unknown})"
+echo "patched engine ready: ${patched_directory}/engine/tripal"
