@@ -161,7 +161,7 @@ because another FLINT version may choose different multipliers.
 |---|---|---|
 | CPU port vs his engine | every bit length of hex 1 to 30 (bit lengths 1 to 120) | equal |
 | CPU and GPU vs his engine | hex 64, 65 and 80, where dual levels exist | equal |
-| CPU vs his engine | the two low families (leading digits 1 and 3, where his engine builds no dual level) at hex 63 and 64 | equal |
+| CPU vs his engine | the two low families (leading digits 1 and 3) at hex 63 and 64 | equal |
 | CPU vs his engine | bit lengths 87 and 110, where an interval straddles a power of ten and the 2-adic test must keep the subtree | equal |
 | CPU vs his engine | other task cuts (his serial run, cut 20) | equal; his counts depend on the cut, so the port records it |
 | GPU vs his engine | hex 100 (all four bit lengths) and hex 104 | equal |
@@ -248,19 +248,24 @@ as final before it.
 number of digits is divisible by 11, so both engines discard a completed number
 that is not divisible by 11 when its decimal length is even. The port takes the
 length from the number itself. His engine takes it from `dec_digits_of`, which
-returns the digit count of `2^(B-1)`; for a number one digit longer than that
-(possible only at bit lengths whose range holds a power of ten) the parity can
-differ, and his sieve then discards an odd-length number that the port sends on
-to the leaf check. The reproduction at hex 10 is in
+returns the digit count of `2^(B-1)` for every completed number of bit length
+B (its loop alternates between two values and returns its starting estimate).
+The true length is that estimate, or one more when the range `[2^(B-1), 2^B)`
+holds a power of ten. Where it is one more the parity of the two lengths
+differs. If the true length is odd and his estimate even, his sieve discards an
+odd-length number that the port sends on to the leaf check. If the true length
+is even and his estimate odd, the port sieves the number and his engine sends it
+to the leaf check, where a number not divisible by 11 cannot pass. The reproduction at hex 10 is in
 `experiments/dual_lattice/README.md`: with `TP_WEAKPAL=1` the number
 1030953209871 (`0xF00999900F`) is reported with `TP_NOMOD11=1` and not
 otherwise. The port keeps the true-length rule and a regression test pins that
 number. Consequences for the evidence: sieve-on parity is asserted only at bit
 lengths with no power of ten in range, and sieve-off parity at every length.
 At hex 118 to 128 the difference could not affect a count: the two sieves
-differ only on a completed number of odd true length, which the port sends to
-the leaf check, where it counts a prune unless it is a decimal palindrome and
-then a leaf and a hit. Every bit length at hex 118 to 128 ended with 0 leaves
+differ only on completed numbers whose true length is one more than his
+estimate. In the second direction both engines count a prune. In the first the
+port counts a prune at the leaf check unless the number is a decimal palindrome,
+and then a leaf and a hit. Every bit length at hex 118 to 128 ended with 0 leaves
 and 0 hits, so no completed number was affected, and the counts of the two
 engines are equal at every bit length.
 
@@ -880,4 +885,3 @@ python -B -m unittest experiments.dual_lattice.test_verify_plan           # plan
 python -B -m unittest experiments.dual_lattice.test_run_lengths           # records and merge
 python -B -m experiments.dual_lattice.verify_plan <plan file>
 ```
-

@@ -165,10 +165,10 @@ fixes. The dual-lattice test works modulo `5^K`: the remaining free orbits
 contribute a subset sum of their masks, and for a well-chosen multiplier
 `lambda` every such sum, multiplied by `lambda` modulo `5^K`, lies in a window
 narrower than `5^K`. If the residue the node requires falls outside that window,
-no completion can match, and the whole subtree is discarded. The multipliers come from a lattice reduction, but a
-window is only used after an exact recomputation with integers shows that its
-span is below `5^K`, so no pruning decision depends on floating point or on
-trusting the reduction. A leaf is a completed number, checked exactly in all
+no completion can match, and the whole subtree is discarded. The multipliers come
+from a lattice reduction, but a window is only used after an exact integer
+recomputation shows that its span is below `5^K`, so no pruning decision
+depends on floating point or on trusting the reduction. A leaf is a completed number, checked exactly in all
 three bases.
 
 On the GPU the host expands each bit length to a frontier of independent
