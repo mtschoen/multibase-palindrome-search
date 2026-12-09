@@ -73,7 +73,8 @@ def reverse_top(value, count):
 class TreeWalk:
     """Depth-first walk of one bit length; collects prunes, leaves and hits."""
 
-    def __init__(self, bits, plan_levels=None):
+    def __init__(self, bits, plan_levels=None, exact_rule=True):
+        self.exact_rule = exact_rule
         self.structure = build_length(bits)
         self.bits = bits
         self.plan_levels = plan_levels if plan_levels is not None else {}
@@ -117,7 +118,7 @@ class TreeWalk:
             return
         if depth >= 1 and self._dual_fires(depth, node_value, node_prefix, child_value):
             return
-        if depth >= 1 and node_prefix >= 1:
+        if self.exact_rule and depth >= 1 and node_prefix >= 1:
             exponent = min(node_prefix, EXACT_EXPONENT_CAP)
             modulus = 5 ** exponent
             target = (reverse_top(node_value, exponent) - child_value) % modulus

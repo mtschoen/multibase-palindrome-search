@@ -16,7 +16,8 @@ from experiments.dual_lattice.oracle_test_tree import (
 
 TREE_BITS = range(5, 97)
 BRUTE_FORCE_ORBITS = 12
-PLANS_DIRECTORY = pathlib.Path(__file__).resolve().parents[2] / "bin" / "dual_lattice" / "plans"
+PLAN_ROOT = pathlib.Path(__file__).resolve().parents[2] / "bin" / "dual_lattice"
+PLAN_PATTERN = "*plans/**/*.plan"
 
 
 def is_palindrome_in(value, base):
@@ -368,10 +369,10 @@ class PlanFileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prune_oracle.parse_plan(broken)
 
-    @unittest.skipUnless(any(PLANS_DIRECTORY.glob("*.plan")), "no production plans present")
-    def test_production_plan_windows_are_valid(self):
+    @unittest.skipUnless(any(PLAN_ROOT.glob(PLAN_PATTERN)), "no dumped plans under bin/dual_lattice")
+    def test_dumped_plan_windows_are_valid(self):
         from experiments.dual_lattice.oracle_rules import window_status
-        for path in sorted(PLANS_DIRECTORY.glob("*.plan")):
+        for path in sorted(PLAN_ROOT.glob(PLAN_PATTERN)):
             plan = prune_oracle.parse_plan(path.read_text(encoding="utf-8"))
             structure = build_length(plan.bits)
             for depth, level in plan.levels.items():
@@ -382,6 +383,22 @@ class PlanFileTests(unittest.TestCase):
                     valid, _, exact_span = window_status(*window, masks, modulus)
                     self.assertTrue(valid, (path.name, depth, window))
                     self.assertEqual(window[2], exact_span)
+
+    @unittest.skipUnless((PLAN_ROOT / "parity_plans" / "1-30" / "100.plan").is_file(),
+                         "no dumped parity plans for hex 1-30")
+    def test_walk_with_dumped_plans_is_justified(self):
+        rules = {}
+        for bits in range(5, 101):
+            path = PLAN_ROOT / "parity_plans" / "1-30" / ("%d.plan" % bits)
+            plan = prune_oracle.parse_plan(path.read_text(encoding="utf-8"))
+            walk = TreeWalk(bits, plan.levels, exact_rule=False).run()
+            self.assertEqual(walk.covered, 2 ** len(walk.structure.free_orbits), bits)
+            for entry in walk.prunes:
+                verdict = oracle_verdict(entry, plan.levels,
+                                         brute_force=entry["deeper_orbits"] <= BRUTE_FORCE_ORBITS)
+                self.assertTrue(verdict.justified, (entry, verdict.details))
+                rules[entry["rule"]] = rules.get(entry["rule"], 0) + 1
+        self.assertGreater(rules.get("dual", 0), 1000, rules)
 
 
 if __name__ == "__main__":

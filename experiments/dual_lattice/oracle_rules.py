@@ -192,13 +192,16 @@ def normalise_digits(low_digits):
 
 
 def justify_prune(bits, depth, low_digits, rule, plan_level=None, window_index=None,
-                  modulus_exponent=None, reported_prefix=None, brute_force=False,
+                  modulus_exponent=None, reported_prefix=None, reported_value=None,
+                  brute_force=False,
                   brute_force_limit=DEFAULT_BRUTE_FORCE_LIMIT,
                   subset_sum_orbit_limit=DEFAULT_SUBSET_SUM_ORBIT_LIMIT):
     """Decide whether the prune of the child (bits, depth, low_digits) by `rule` is justified.
 
     `low_digits` holds h_0..h_depth (depth + 1 digits). `plan_level` is a
     PlanLevel for rule "dual"; `modulus_exponent` is K for "five_adic_exact".
+    `reported_value`, when given, is the child's value as the search held it;
+    it must equal lo(depth + 1) built from the digits.
     """
     try:
         digits = normalise_digits(low_digits)
@@ -218,6 +221,8 @@ def justify_prune(bits, depth, low_digits, rule, plan_level=None, window_index=N
     problem = structure.digit_problem(digits)
     if problem is not None:
         return Verdict(False, rule, "malformed: " + problem)
+    if reported_value is not None and reported_value != structure.node_value(digits, depth + 1):
+        return Verdict(False, rule, "malformed: reported value differs from lo(depth + 1)")
     arguments = (structure, depth, digits)
     if rule == "leaf":
         verdict = _justify_leaf(*arguments)
