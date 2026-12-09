@@ -6,6 +6,14 @@ pruning is now implemented and substantially reduces the work. See
 [the pruning proof](VERIFICATION.md#exact-pruning-proof-and-independent-checks).
 The problem remains open beyond the explicitly completed ranges.
 
+Update: the practical route past 2^255 is now a CUDA port of MuditAtrey's
+dual-lattice search, which searched hex lengths 118 to 128 (to 2^512, pending an
+independent re-audit); see [results](RESULTS.md#growth-past-2472) and
+[the port's verification](VERIFICATION.md#the-dual-lattice-port-parity-controls-and-plan-verifier).
+Sections 1 and 2 below describe the exact pruner and the meet-in-the-middle
+idea and are partly superseded by it; the exact pruner remains the independent
+implementation below 2^255.
+
 ## 1. Improve the exact search before extending enumeration
 
 `experiments/exact_pruning.py` is the arbitrary-precision reference;
@@ -38,6 +46,13 @@ optional research comparison; `common` is the default. See
 [the measurements](../experiments/BUCKET-PRUNING.md).
 
 ## 2. Meet in the middle remains an experiment
+
+The dual-lattice certificate attacks the same subset-sum condition modulo `5^k`
+that this section describes, but without tables: a multiplier from a lattice
+reduction maps the possible subset sums into a window narrower than `5^k`, and a
+required residue outside it rejects the subtree. MuditAtrey's engine and our
+port use it; the experiment below is a different, table-based route and has not
+been compared with it.
 
 Fixing outer orbits can determine a decimal prefix and the low binary bits.
 First reject disagreement between the reversed prefix and the fixed value
@@ -98,3 +113,18 @@ representations here have different lengths. Berczes and Ziegler's 2014 work
 bounds special structured families and does not settle this three-base problem.
 Their papers are linked from the README. Carry analysis and exact constraints
 remain research tools, not a completed proof or a promise that a proof is close.
+
+## 5. Open items for the dual-lattice search
+
+- Finish the independent re-audit of hex 118 to 128 and record the outcome in
+  [RESULTS.md](RESULTS.md); no bound past 2^472 is final before it.
+- Close or accept the gaps listed in
+  [VERIFICATION.md](VERIFICATION.md#gaps-and-assumptions), for example comparing
+  the C orbit masks with `orbits.py` mask by mask, and recording the frontier
+  size in completion records so shards of different frontiers cannot merge.
+- The speedup over the reference engine is modest (about 1.7x over the eleven
+  lengths measured), and cost does not grow monotonically with length, so each
+  further length is known only by running it. New runs need a quiet machine and
+  a complete merged record per length.
+- A formal nonexistence argument is a separate research question; the searches
+  here establish only finite ranges.

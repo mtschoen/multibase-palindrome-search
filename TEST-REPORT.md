@@ -41,3 +41,35 @@ git diff --check
 The three unexecuted native lines are the internal accounting-failure block.
 Allocation-failure and some guard branches remain unexecuted. The non-x86
 division fallback was not built on this host. No exclusions were added.
+
+## Dual-lattice search commands
+
+These cover the CUDA port of MuditAtrey's certified search (`src/dual/`,
+`src/tripal_dual_cpu.c`, `src/tripal_dual_cuda.cu`, `experiments/dual_lattice/`).
+They are not part of the status line above, which describes the 2026-11-02
+checks; each command reports its own pass or fail, and results for this search
+are in [docs/VERIFICATION.md](docs/VERIFICATION.md). Plan files and audit records
+stay under ignored `bin/`.
+
+```powershell
+wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh   # pinned reference engine and the plan-dump build
+sh build.sh check-dual                                                    # shared core tests (tests/dual_core_test.c; needs plans from test_verify_plan)
+python -B -m unittest experiments.dual_lattice.test_parity_cpu            # parity, weak and planted controls (WSL reference)
+python -B -m unittest experiments.dual_lattice.test_verify_plan           # plan verifier (PlanTests and the patch test use WSL)
+python -B -m unittest experiments.dual_lattice.test_run_lengths experiments.dual_lattice.test_measure_growth
+.\build_cuda.bat check                                                    # also builds and runs tests/tripal_dual_cuda_test.cu
+python -B -m unittest experiments.dual_lattice.test_prune_oracle experiments.dual_lattice.test_oracle_boundaries experiments.dual_lattice.test_oracle_native_nodes
+python -B -m unittest experiments.dual_lattice.test_enumeration_audit experiments.dual_lattice.test_enumeration_audit_command
+sh build.sh audit; .\build_cuda.bat audit                                 # audit builds only, then the native tests:
+python -B -m unittest experiments.dual_lattice.test_enumeration_audit_native experiments.dual_lattice.test_enumeration_emitter_native
+```
+
+Limits: the parity and plan tests skip without the patched reference build, the
+GPU tests skip without `bin\tripal_dual_cuda.exe`, and the native audit tests
+skip without the audit builds (and fail on a stale one). `build.sh check-dual`
+needs the plans that `test_verify_plan` dumps under `bin/dual_lattice/plans`, and
+`build_cuda.bat check` the plans that `test_parity_cpu` dumps under
+`bin/dual_lattice/parity_plans`.
+`test_parity_cpu` builds its own `bin/tripal_dual_cpu_parity`; the default build
+targets overwrite the production binaries. No coverage figure is recorded for
+the dual-lattice C and CUDA sources.
