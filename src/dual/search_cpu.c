@@ -221,7 +221,7 @@ static int search_attempt(const length_plan *plan, const search_tables *tables, 
 #endif
         const int child = frame->next_child++;
         const int status = search_child(plan, tables, frame, depth, child, &lo, &frames[depth + 1], counters);
-        if (audit) search_audit_observe(audit, plan, frame, depth, child, &lo, status);
+        if (audit) search_audit_observe(audit, plan, tables, frame, &frames[depth + 1], depth, child, &lo, status);
         if (status == SEARCH_CHILD_HIT) {
             decimal_to_string(&frames[depth + 1].decimal, text);
             hit_list_add(hits, text);

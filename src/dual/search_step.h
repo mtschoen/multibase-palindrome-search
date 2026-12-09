@@ -259,6 +259,13 @@ DUAL_HD static inline int search_child(const length_plan *plan, const search_tab
             }
         }
     }
+#if defined(DUAL_AUDIT_FAULT) && DUAL_AUDIT_FAULT == 6
+    if (depth == 1 && child == 0) {     /* TEST ONLY (src/dual/audit.h): prune a child whose tests passed */
+        search_undo_child(plan, depth, child, lo);
+        counters->prunes++;
+        return SEARCH_CHILD_DONE;
+    }
+#endif
     return SEARCH_CHILD_DESCEND;
 }
 

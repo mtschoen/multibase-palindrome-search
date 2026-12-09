@@ -183,6 +183,19 @@ experiments.dual_lattice.test_enumeration_audit experiments.dual_lattice.test_en
 and `experiments.dual_lattice.test_enumeration_audit_native` (builds only the CPU audit binaries; the GPU part fails
 on a stale `audit` build and skips when it is absent).
 
+Prune oracle emitter. Node lines (`--dump-nodes`, or a sample with `--sample-nodes SEED [--sample-rates d=s,...]`)
+carry what `prune_oracle convert` passes on: `K=`, `window=` (0-based plan-file index of the first failing window,
+recomputed from the node's frame) and `prefix=` (the node's) on dual lines, `prefix=` (the child's) on two_adic lines.
+A node at depth d is sampled iff s(d) = 0 or `mix(hash XOR seed) >> (64 - s(d)) == 0` (default s = 0 for d <= 8, 16
+deeper), so the CPU, the GPU, every shard split and every resume or re-run emit the same set. After a run the binary
+prints `sample B= d= emitted=` per depth (credited work only) and `sample-complete B=` for each complete length;
+`sample-config seed= rates=` heads a sampled run. `python -B -m experiments.dual_lattice.oracle_sample_audit run --hex
+H --plan-dir D [--engine gpu|cpu] [--seed S] [--sample-rates ...] [--shards 2,3] [--exhaustive]
+[--brute-force-below BITS] [--negative-control]` checks the binary's build identity, runs the dump (and each shard
+split, whose union of node lines must equal the unsharded run's), converts and checks each dump with the oracle, and
+appends an `oracle_sample_audit` record to `enumeration_audits.jsonl`. Fault 6 (`tripal_dual_*_fault6`, a prune of a
+child whose tests passed) is the oracle's negative control. Tests: `experiments.dual_lattice.test_enumeration_emitter_native`.
+
 Limits: the audit replays the binary's own prune decisions (their soundness is the prune oracle's job), and a pruned
 child's recorded identity is rebuilt from its parent's `lo` and the plan's set mask for that child
 (`depth_stats_child_lo`), not taken from what `search_child` evaluated, so a `search_child` that tested a different

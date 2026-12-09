@@ -12,8 +12,10 @@
 #                        bin/dual_lattice/plans (see experiments/dual_lattice)
 #   sh build.sh audit    build only the enumeration-audit CPU binaries under
 #                        bin/dual_lattice/audit: tripal_dual_cpu_audit (the
-#                        normal program) and tripal_dual_cpu_fault4 (TEST ONLY
-#                        fault injection, DUAL_AUDIT_FAULT=4 in src/dual/audit.h)
+#                        normal program) and tripal_dual_cpu_fault4/6 (TEST ONLY
+#                        fault injection, DUAL_AUDIT_FAULT in src/dual/audit.h:
+#                        a skipped child, a wrong prune), stamped with the
+#                        source identity (experiments/dual_lattice/source_identity.py)
 set -eu
 
 CC="${CC:-clang}"
@@ -42,8 +44,10 @@ if [ "${1:-}" = "audit" ]; then
     IDENTITY=$("${PYTHON:-python}" -B -m experiments.dual_lattice.source_identity cpu | tr -d '\r')
     STAMP="-DDUAL_SOURCE_IDENTITY=$IDENTITY"
     "$CC" $CFLAGS "$STAMP" -o "$AUDIT/tripal_dual_cpu_audit$SUFFIX" $DUAL_CPU_SOURCES
-    "$CC" $CFLAGS "$STAMP" -DDUAL_AUDIT_FAULT=4 -o "$AUDIT/tripal_dual_cpu_fault4$SUFFIX" $DUAL_CPU_SOURCES
-    echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX $AUDIT/tripal_dual_cpu_fault4$SUFFIX"
+    for FAULT in 4 6; do
+        "$CC" $CFLAGS "$STAMP" -DDUAL_AUDIT_FAULT=$FAULT -o "$AUDIT/tripal_dual_cpu_fault$FAULT$SUFFIX" $DUAL_CPU_SOURCES
+    done
+    echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX and tripal_dual_cpu_fault4/6$SUFFIX, source $IDENTITY"
     exit 0
 fi
 

@@ -3,6 +3,8 @@
  * Instruments MuditAtrey's certified search, https://github.com/MuditAtrey/palindromes-2-10-16 (MIT): the hexdfs
  * tree of engine/src/search.c as ported in search_step.h. No search logic lives here.
  */
+#include <stdlib.h>
+
 #include "audit.h"
 
 static const char *const outcome_names[DEPTH_OUTCOME_COUNT] = {"descend", "dual", "two_adic", "leaf_reject", "accept"};
@@ -13,19 +15,68 @@ void search_audit_print_node(FILE *out, int bits, const node_record *node)
     while (top > 0 && node->lo.limb[top] == 0) top--;
     fprintf(out, "node B=%d d=%d lo=%x", bits, node->depth, (unsigned)node->lo.limb[top]);
     for (int limb = top - 1; limb >= 0; limb--) fprintf(out, "%08x", (unsigned)node->lo.limb[limb]);
-    fprintf(out, " outcome=%s\n", outcome_names[node->outcome]);
+    fprintf(out, " outcome=%s", outcome_names[node->outcome]);
+    if (node->exponent >= 0) fprintf(out, " K=%d window=%d", node->exponent, node->window);
+    if (node->prefix >= 0) fprintf(out, " prefix=%d", node->prefix);
+    fprintf(out, "\n");
 }
 
-void search_audit_observe(search_audit *audit, const length_plan *plan, const search_frame *frame, int depth,
-                          int child, const wide_t *lo, int status)
+void search_audit_observe(search_audit *audit, const length_plan *plan, const search_tables *tables,
+                          const search_frame *frame, const search_frame *out, int depth, int child, const wide_t *lo,
+                          int status)
 {
     node_record node;
     depth_stats_child_lo(plan, depth, child, lo, &node.lo);
     node.depth = depth + 1;
     node.outcome = depth_stats_outcome(plan, frame, depth, child, status);
-    depth_record_observe(&audit->stats.depth[node.depth], node.outcome,
-                         depth_stats_hash(plan->bits, node.depth, &node.lo), depth_stats_linear(&node.lo));
-    if (audit->node_dump) search_audit_print_node(audit->node_dump, plan->bits, &node);
+    const uint64_t hash = depth_stats_hash(plan->bits, node.depth, &node.lo);
+    depth_record *record = &audit->stats.depth[node.depth];
+    depth_record_observe(record, node.outcome, hash, depth_stats_linear(&node.lo));
+    if (audit->node_dump && depth_stats_sampled(&audit->sample, node.depth, hash)) {
+        depth_stats_node_fields(&node, plan, tables, frame, out, depth, child, lo);
+        search_audit_print_node(audit->node_dump, plan->bits, &node);
+        record->emitted++;
+    }
+}
+
+void sample_plan_defaults(sample_plan *sample)
+{
+    for (int depth = 0; depth < DEPTH_STATS_LEVELS; depth++) sample->shift[depth] = depth <= 8 ? 0 : 16;
+}
+
+int sample_plan_parse(sample_plan *sample, const char *rates)
+{
+    const char *cursor = rates;
+    while (*cursor) {
+        char *end;
+        const long depth = strtol(cursor, &end, 10);
+        if (end == cursor || *end != '=' || depth < 1 || depth >= DEPTH_STATS_LEVELS) return 1;
+        cursor = end + 1;
+        const long shift = strtol(cursor, &end, 10);
+        if (end == cursor || shift < 0 || shift > 63 || (*end != ',' && *end != '\0')) return 1;
+        sample->shift[depth] = (unsigned char)shift;
+        if (*end == ',' && end[1] == '\0') return 1;
+        cursor = *end == ',' ? end + 1 : end;
+    }
+    return 0;
+}
+
+void sample_plan_print(FILE *out, const sample_plan *sample)
+{
+    fprintf(out, "sample-config seed=%llu rates=", (unsigned long long)sample->seed);
+    for (int depth = 1; depth < DEPTH_STATS_LEVELS; depth++) {
+        fprintf(out, "%s%d:%d", depth > 1 ? "," : "", depth, sample->shift[depth]);
+    }
+    fprintf(out, "\n");
+}
+
+void search_audit_print_samples(FILE *out, const length_plan *plan, const depth_stats *stats, int complete)
+{
+    for (int depth = 1; depth <= plan->depth_max; depth++) {
+        fprintf(out, "sample B=%d d=%d emitted=%llu\n", plan->bits, depth,
+                (unsigned long long)stats->depth[depth].emitted);
+    }
+    if (complete) fprintf(out, "sample-complete B=%d\n", plan->bits);
 }
 
 void search_audit_print(FILE *out, const length_plan *plan, int cut_used, const depth_stats *stats)

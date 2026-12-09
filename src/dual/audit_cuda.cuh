@@ -27,20 +27,24 @@ typedef struct {
     node_record *nodes;                 /* NULL without --dump-nodes */
     device_count *node_count;
     device_count node_capacity;
+    sample_plan sample;                 /* which node lines to write */
 } kernel_audit;
 
 /* Records one examined child into the thread's local records and, with --dump-nodes, the node buffer. */
 __device__ static inline void audit_device_observe(depth_record *local, const length_plan *plan,
-                                                   const search_frame *frame, int depth, int child, const wide_t *lo,
+                                                   const search_tables *tables, const search_frame *frame,
+                                                   const search_frame *out, int depth, int child, const wide_t *lo,
                                                    int status, const kernel_audit *audit)
 {
     node_record node;
     depth_stats_child_lo(plan, depth, child, lo, &node.lo);
     node.depth = depth + 1;
     node.outcome = depth_stats_outcome(plan, frame, depth, child, status);
-    depth_record_observe(&local[node.depth], node.outcome, depth_stats_hash(plan->bits, node.depth, &node.lo),
-                         depth_stats_linear(&node.lo));
-    if (audit->nodes) {
+    const uint64_t hash = depth_stats_hash(plan->bits, node.depth, &node.lo);
+    depth_record_observe(&local[node.depth], node.outcome, hash, depth_stats_linear(&node.lo));
+    if (audit->nodes && depth_stats_sampled(&audit->sample, node.depth, hash)) {
+        depth_stats_node_fields(&node, plan, tables, frame, out, depth, child, lo);
+        local[node.depth].emitted++;
         const device_count slot = atomicAdd(audit->node_count, 1ull);
         if (slot < audit->node_capacity) audit->nodes[slot] = node;
     }
@@ -60,6 +64,7 @@ __device__ static inline void audit_device_flush(const depth_record *local, int 
         atomicAdd((device_count *)&total->hash_sum, (device_count)record->hash_sum);
         atomicAdd((device_count *)&total->linear_examined, (device_count)record->linear_examined);
         atomicAdd((device_count *)&total->linear_descended, (device_count)record->linear_descended);
+        if (record->emitted) atomicAdd((device_count *)&total->emitted, (device_count)record->emitted);
     }
 }
 
@@ -76,7 +81,7 @@ typedef struct {
 static void audit_device_allocate(cuda_audit *audit, size_t capacity)
 {
     audit->node_capacity = audit->dump ? capacity : 0;
-    audit->device = kernel_audit{NULL, NULL, NULL, 0};
+    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample};
     CUDA_CHECK(cudaMalloc(&audit->device.stats, DEPTH_STATS_LEVELS * sizeof(depth_record)));
     if (audit->dump) {
         CUDA_CHECK(cudaMalloc(&audit->device.nodes, audit->node_capacity * sizeof(node_record)));
@@ -90,7 +95,7 @@ static void audit_device_free(cuda_audit *audit)
     CUDA_CHECK(cudaFree(audit->device.stats));
     CUDA_CHECK(cudaFree(audit->device.nodes));
     CUDA_CHECK(cudaFree(audit->device.node_count));
-    audit->device = kernel_audit{NULL, NULL, NULL, 0};
+    audit->device = kernel_audit{NULL, NULL, NULL, 0, audit->host.sample};
 }
 
 /* Before every launch: a launch starts with empty records. */
