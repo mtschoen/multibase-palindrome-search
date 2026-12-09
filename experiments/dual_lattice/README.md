@@ -97,6 +97,42 @@ As a result, counts with the sieve on equal his only at bit lengths where
 - with the sieve on, only at the lengths where no power of ten falls in that
   range.
 
+## Completion records, shard merging, benchmark
+
+`python -B -m experiments.dual_lattice.run_lengths run --hex-from A --hex-to B [--device N] [--shard K/M]
+[--plan-dir D] [--dump-plans]` runs `bin/tripal_dual_cuda` one hex length at a time. It appends one JSONL record per
+(bit length, shard) to `bin/dual_lattice/completions.jsonl` only when the process exited 0 and all four bit lengths
+of the hex length (4H-3 to 4H) printed `complete=1`. A record holds the counts, hits, cut, shard, the plan directory
+with a SHA-256 per plan file, the binary SHA-256 and the git commit (`+dirty` when tracked files are modified).
+`merge` sums the shards of each bit length with Python integers and reports missing shards; two records for one
+shard with different counts, or shards that disagree on the cut, are an error. `bench --hex H` times his engine
+(TP_DUAL=1, `--r5 0`, all cores) and the GPU (default adaptive frontier) on the same length, after dumping plans
+(not timed), and fails on any count mismatch. Lengths whose range holds a power of ten may differ by the mod 11
+sieve rule above and are reported as skipped when they do.
+
+### Measured speedup and projection
+
+`run_lengths bench` on this machine (RTX 4090; his engine under WSL with 32 threads, TP_DUAL=1, `--r5 0`; GPU at
+the default adaptive frontier; counts equal at all four bit lengths of each hex length; wall seconds of the whole
+process, so the GPU figure includes plan loading):
+
+| hex | his engine s | GPU s | speedup |
+|---|---|---|---|
+| 100 | 2.84, 2.66, 2.79, 2.61 | 2.18, 2.13, 2.18, 2.21 | 1.18x to 1.31x |
+| 104 | 17.98 | 15.54 | 1.16x |
+
+The GPU port is therefore about 1.2x his 32-thread engine, not the 3x, 10x or 30x guessed in the plan. The earlier
+8-thread calibration (hex 100 in 9.6 s) puts it near 4x against 8 threads. The Phase 1 projection (`measure_growth
+project`, base: his published 778.1 s at hex 118 on an M4, fitted ratio 3.70 per hex digit) at speedups 1 and 1.2
+gives central estimates of 0.80 h and 0.67 h at hex 119, 2.97 h and 2.47 h at hex 120, 11 h and 9.2 h at hex 121, and
+about 1e5 h and 9e4 h at hex 128 (low-to-high range roughly 7e3 to 1.4e6 h). The base is his M4, not this machine; his
+engine took 95 s at hex 116 here against 54 s published. Command:
+`python -B -m experiments.dual_lattice.measure_growth project --published <per_length.csv> --target 119 120 121 128
+--speedups 1 1.2`.
+
+Planted control at hex 116 (B=463, offset planting as in `test_planted_offset`, seed 20261208): the GPU run reported
+the planted 140-digit palindrome as the one hit, complete=1 at all four bit lengths, in 116 s.
+
 ## Rule
 
 His source, builds and run outputs stay under the ignored `bin/` directory.
