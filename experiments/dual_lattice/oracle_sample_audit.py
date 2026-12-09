@@ -15,7 +15,9 @@ Usage:
 The binary must report the working tree's source identity and no fault build (--negative-control inverts the
 fault rule, as in enumeration_audit). The plans are verified and the runs read a private copy. Every shard count
 in --shards also runs as M shard processes; each shard's dump is checked on its own, and the union of their node
-lines must equal the unsharded run's (the sample depends only on seed, B, depth and lo). --exhaustive emits every
+lines must equal the unsharded run's (the sample depends only on seed, B, depth and lo). Every dump must complete
+all four bit lengths of the hex length (the oracle's `native_dump.complete`), and each run records the SHA-256 of
+the dump file's bytes next to the oracle's hash of its joined lines. --exhaustive emits every
 node (--dump-nodes) instead of a sample. Exit 0 when the oracle passed every dump (or, with --negative-control,
 refused one), 1 otherwise, 2 when refused before running.
 """
@@ -79,13 +81,26 @@ def oracle_check(raw_path, plan_directory, source, brute_force_below, oracle_aud
     check = subprocess.run(command, cwd=audit.REPOSITORY_ROOT, capture_output=True, text=True)
     lines = oracle_audit_file.read_text(encoding='utf-8').splitlines() if oracle_audit_file.exists() else []
     record = json.loads(lines[-1]) if lines and check.returncode in (0, 1) else {}
+    native_dump = record.get('native_dump') or {}
     return {'source': source, 'convert_exit': convert.returncode, 'check_exit': check.returncode,
+            'dump_file_sha256': sha256_of(raw_path), 'oracle_dump_sha256': native_dump.get('dump_sha256'),
+            'complete': native_dump.get('complete') or [],
             'outcome': record.get('outcome', 'error'), 'counts': {key: value for key, value in
                                                                   record.get('counts', {}).items()
                                                                   if not isinstance(value, dict)},
             'completeness_problems': record.get('completeness_problems'),
             'nodes_sha256': record.get('nodes_sha256'), 'convert_output': convert.stdout.strip()[-400:],
             'check_tail': check.stdout.strip().splitlines()[-1:] or check.stderr.strip().splitlines()[-1:]}
+
+
+def completion_failures(name, result, expected_bits):
+    """`check` cannot know which bit lengths a dump should hold, so a dump cut after one length's sample-complete
+    line passes it; every bit length of the hex length must be in the oracle's completed set."""
+    missing = sorted(set(expected_bits) - set(result.get('complete') or []))
+    if missing:
+        return ['%s: the dump does not complete bit lengths %s (completed: %s)'
+                % (name, missing, result.get('complete'))]
+    return []
 
 
 def sample_audit(hex_length, binary, plan_directory, emit_arguments, shard_counts, brute_force_below, timeout,
@@ -115,6 +130,7 @@ def sample_audit(hex_length, binary, plan_directory, emit_arguments, shard_count
         result.update({'seconds': seconds, 'node_lines': len(node_lines(text)), 'emitted': emitted_counts(text),
                        'raw_output': relative_to_repository(raw)})
         runs.append(result)
+        failures += completion_failures(name, result, bit_lengths_of(hex_length))
         if result['outcome'] != 'pass':
             failures.append('%s: oracle outcome %s (%s)' % (name, result['outcome'], result['check_tail']))
     return failures, runs

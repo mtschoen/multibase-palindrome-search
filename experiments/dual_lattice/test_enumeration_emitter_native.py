@@ -9,6 +9,7 @@ bin/dual_lattice/parity_plans (dumped by test_parity_cpu).
 """
 
 import collections
+import hashlib
 import pathlib
 import subprocess
 import sys
@@ -135,6 +136,24 @@ class CpuEmitterTests(unittest.TestCase):
             status, output = oracle_on(run(audit.CPU_BINARY, hex_length, '--dump-nodes').stdout, PLANS, 72)
             self.assertEqual(status, 0, output[-600:])
             self.assertIn('unjustified=0', output)
+
+    def test_dump_cut_after_one_length_fails_the_audit_although_the_oracle_passes_it(self):
+        text = run(audit.CPU_BINARY, 20, '--dump-nodes').stdout.splitlines()
+        cut = next(index for index, line in enumerate(text) if line.startswith('sample-complete ')) + 1
+        with tempfile.TemporaryDirectory(dir=audit.AUDIT_ROOT) as directory:
+            results = {}
+            for name, lines in (('whole', text), ('truncated', text[:cut])):
+                raw = pathlib.Path(directory) / (name + '.txt')
+                raw.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                results[name] = sample_audit.oracle_check(raw, PLANS, name, None,
+                                                          pathlib.Path(directory) / 'audits.jsonl')
+                self.assertEqual(results[name]['dump_file_sha256'], hashlib.sha256(raw.read_bytes()).hexdigest())
+        self.assertEqual(results['truncated']['outcome'], 'pass')          # the oracle alone cannot tell
+        self.assertEqual(results['truncated']['complete'], [77])
+        expected = [77, 78, 79, 80]
+        self.assertEqual(sample_audit.completion_failures('whole', results['whole'], expected), [])
+        failures = sample_audit.completion_failures('truncated', results['truncated'], expected)
+        self.assertTrue(failures and '78' in failures[0], failures)
 
     def test_wrong_prune_is_refused_by_the_oracle_even_without_the_fault_marker(self):
         text = run(CPU_WRONG_PRUNE, 20, '--dump-nodes').stdout
