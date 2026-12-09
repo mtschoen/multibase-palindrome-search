@@ -8,15 +8,16 @@
  * with the dual windows his dual_build produced, read from plan files.
  *
  * Usage: tripal_dual_cpu <hex_from> <hex_to> [--plan-dir DIR] [--weak J]
- *        [--offset c] [--no-prune] [--cut C] [--task-cap N] [--diagnostics]
+ *        [--offset c] [--no-prune] [--no-mod11] [--cut C] [--task-cap N] [--diagnostics]
  *
  *   --plan-dir DIR  read DIR/<bits>.plan (experiments/dual_lattice/plan_format.md);
  *                   a length where his engine can build dual levels needs one
  *   --cut C         his task cut (default 12, as with --threads >= 2); 0 is his
  *                   single-threaded run
  *   --task-cap N    his task array size (TP_CAP, default 65536)
- *   --weak J, --offset c, --no-prune   TEST ONLY: weak palindromes (TP_WEAKPAL),
- *                   planted offset (TP_OFFSET), no 2-adic or dual test
+ *   --weak J, --offset c, --no-prune, --no-mod11   TEST ONLY: weak palindromes
+ *                   (TP_WEAKPAL), planted offset (TP_OFFSET), no 2-adic or dual
+ *                   test, no mod 11 leaf sieve (TP_NOMOD11)
  *   --diagnostics   also print `straddle B=<b> nodes=<n>`
  *
  * Output per bit length: HIT <decimal> lines, then
@@ -68,7 +69,7 @@ static int parse_count(const char *text, long minimum, long maximum, long *value
 static int usage(void)
 {
     fprintf(stderr, "usage: tripal_dual_cpu <hex_from> <hex_to> [--plan-dir DIR] [--weak J] [--offset c] "
-                    "[--no-prune] [--cut C] [--task-cap N] [--diagnostics]\n");
+                    "[--no-prune] [--no-mod11] [--cut C] [--task-cap N] [--diagnostics]\n");
     return 2;
 }
 
@@ -98,13 +99,14 @@ int main(int argc, char **argv)
     long hex_from, hex_to, cut = SEARCH_DEFAULT_CUT, task_cap = SEARCH_DEFAULT_TASK_CAP, weak = 0;
     const char *plan_directory = NULL;
     int diagnostics = 0;
-    search_options options = {1, 0, 0, {{0}}};
+    search_options options = {1, 1, 0, 0, {{0}}};
     if (argc < 3 || parse_count(argv[1], 1, DUAL_MAX_BITS / 4, &hex_from)
         || parse_count(argv[2], hex_from, DUAL_MAX_BITS / 4, &hex_to)) return usage();
     for (int index = 3; index < argc; index++) {
         const char *flag = argv[index];
         const char *value = index + 1 < argc ? argv[index + 1] : NULL;
         if (!strcmp(flag, "--no-prune")) options.prune_enabled = 0;
+        else if (!strcmp(flag, "--no-mod11")) options.mod11_enabled = 0;
         else if (!strcmp(flag, "--diagnostics")) diagnostics = 1;
         else if (!value) return usage();
         else if (!strcmp(flag, "--plan-dir")) plan_directory = value, index++;

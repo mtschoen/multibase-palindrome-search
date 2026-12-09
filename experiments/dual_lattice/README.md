@@ -38,11 +38,26 @@ single-threaded run, whose counts can differ: a task restarts without a shared
 decimal prefix, which switches the dual test off at the cut level. A length
 where his engine can build dual levels needs its plan file.
 `python -B -m unittest experiments.dual_lattice.test_parity_cpu` compares
-counts and hits with the patched reference build (about 2 minutes).
+counts and hits with the patched reference build.
 
-Mirrored quirk: his mod 11 leaf sieve takes the decimal length from
-`dec_digits_of`, which returns the digit count of 2^(bits-1). For a value with
-one digit more, the sieve applies the even-length rule to the wrong length.
+### Mod 11 sieve: true digit count
+
+The leaf sieve prunes a number that is not divisible by 11 when its decimal
+length is even. Our sieve uses the true digit count. His engine takes the
+count from `dec_digits_of`, which returns the digit count of 2^(B-1). For a
+number one digit longer than that, his sieve can therefore prune an
+odd-length palindrome; we do not copy that prune.
+
+Repro: `TP_DUAL=1 TP_WEAKPAL=1 tripal hexdfs --hex-from 10 --hex-to 10 --r5 0`
+omits 1030953209871 = 0xF00999900F (B=40, 13 digits, 2 mod 11), while
+`TP_NOMOD11=1` reports it. So does `tripal_dual_cpu 10 10 --weak 1`.
+
+As a result, counts with the sieve on equal his only at bit lengths where
+[2^(B-1), 2^B) contains no power of ten. The parity tests compare:
+- with the sieve off on both sides (his `TP_NOMOD11=1`, our test-only
+  `--no-mod11`), at every length;
+- with the sieve on, only at the lengths where no power of ten falls in that
+  range.
 
 ## Rule
 

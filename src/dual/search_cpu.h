@@ -16,6 +16,7 @@
 
 typedef struct {
     int prune_enabled;
+    int mod11_enabled;          /* TEST ONLY when 0 (--no-mod11, his TP_NOMOD11) */
     int weak;
     int offset_enabled;
     wide_t offset;

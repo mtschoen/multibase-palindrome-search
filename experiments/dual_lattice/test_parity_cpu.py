@@ -12,6 +12,12 @@ Our program mirrors his node, prune and leaf increments. Like his engine it
 counts a leaf only when the completed number passes the leaf check (a decimal
 palindrome, or a weak one with --weak); a completed number that fails the check
 counts as a prune.
+
+One deliberate difference: our mod 11 leaf sieve uses the true decimal length,
+while his dec_digits_of returns the length of 2^(B-1). Every parity check
+therefore runs twice: with the sieve off on both sides (his TP_NOMOD11=1, our
+--no-mod11) at every length, and with the sieve on only at bit lengths whose
+range [2^(B-1), 2^B) holds no power of ten, where the two lengths agree.
 """
 
 import os
@@ -55,12 +61,20 @@ def plan_directory(hex_from, hex_to):
     return PLAN_ROOT / ('%d-%d' % (hex_from, hex_to))
 
 
-def run_reference(hex_from, hex_to, extra_environment=(), threads=2, cut=None):
+def sieve_parity_holds(bit_length):
+    """True when no power of ten lies in [2^(B-1), 2^B): every B-bit number then has the digit count of 2^(B-1),
+    the count his mod 11 sieve uses."""
+    return len(str(2 ** (bit_length - 1))) == len(str(2 ** bit_length - 1))
+
+
+def run_reference(hex_from, hex_to, extra_environment=(), threads=2, cut=None, directory=None):
     """His hexdfs in the certified configuration; also dumps the plans it used. Returns {B: signature}."""
-    key = (hex_from, hex_to, tuple(extra_environment), threads, cut)
+    directory = directory or plan_directory(hex_from, hex_to)
+    key = (hex_from, hex_to, tuple(extra_environment), threads, cut, str(directory))
     if key not in _reference_cache:
-        directory = plan_directory(hex_from, hex_to)
         directory.mkdir(parents=True, exist_ok=True)
+        for stale in directory.glob('*.plan'):      # every plan read afterwards comes from this run
+            stale.unlink()
         environment = ['TP_DUAL=1', 'TP_PLANDUMP=' + wsl_path(directory) + '/%d.plan', *extra_environment]
         command = ['wsl', '-d', WSL_DISTRIBUTION, '--', 'env', *environment, wsl_path(PATCHED_BINARY), 'hexdfs',
                    '--hex-from', str(hex_from), '--hex-to', str(hex_to), '--r5', '0', '--threads', str(threads)]
@@ -172,18 +186,27 @@ class StandaloneTests(unittest.TestCase):
 
 @unittest.skipUnless(PATCHED_BINARY.exists(), 'patched reference build not present')
 class ParityTests(unittest.TestCase):
-    def assert_parity(self, hex_from, hex_to, bit_lengths=None, *arguments):
-        reference = run_reference(hex_from, hex_to)
-        mine = ours_with_plans(hex_from, hex_to, *arguments)
-        for bit_length in bit_lengths or sorted(reference):
-            with self.subTest(bit_length=bit_length):
-                self.assertEqual(mine[bit_length], reference[bit_length])
-        self.assertEqual(sorted(mine), sorted(reference))
-        return mine
+    def assert_parity(self, hex_from, hex_to, bit_lengths=None, environment=(), arguments=(), threads=2, cut=None):
+        """Sieve off on both sides at every selected length; sieve on where sieve_parity_holds. Returns our
+        sieve-on and sieve-off results."""
+        results = []
+        for sieve_on in (False, True):
+            reference = run_reference(hex_from, hex_to, [*environment, *([] if sieve_on else ['TP_NOMOD11=1'])],
+                                      threads, cut)
+            mine = ours_with_plans(hex_from, hex_to, *arguments, *([] if sieve_on else ['--no-mod11']))
+            self.assertEqual(sorted(mine), sorted(reference))
+            for bit_length in bit_lengths or sorted(reference):
+                if sieve_on and not sieve_parity_holds(bit_length):
+                    continue
+                with self.subTest(bit_length=bit_length, sieve_on=sieve_on):
+                    self.assertEqual(mine[bit_length], reference[bit_length])
+            results.append(mine)
+        return results[1], results[0]
 
     def test_counts_small_lengths(self):
-        mine = self.assert_parity(1, 30)
+        mine = self.assert_parity(1, 30)[0]
         self.assertEqual(sorted(mine), list(range(1, 121)))
+        self.assertGreater(sum(map(sieve_parity_holds, range(1, 121))), 60)
 
     def test_counts_dual_active(self):
         for length in (64, 65, 80):
@@ -192,6 +215,8 @@ class ParityTests(unittest.TestCase):
                 levels = [plan_level_count(plan_directory(length, length) / ('%d.plan' % bits))
                           for bits in (4 * length - 1, 4 * length)]
                 self.assertTrue(all(count > 0 for count in levels), levels)
+        # the sieve-on comparison covers lengths with dual levels too
+        self.assertTrue(all(sieve_parity_holds(bits) for bits in (255, 259, 320)))
 
     def test_counts_low_families(self):
         for length in (63, 64):
@@ -211,19 +236,47 @@ class ParityTests(unittest.TestCase):
         # dual test off at the cut level. --cut 0 is his single-threaded path.
         for threads, cut, our_cut in ((2, 20, 20), (1, None, 0)):
             with self.subTest(threads=threads, cut=cut):
-                reference = run_reference(64, 64, threads=threads, cut=cut)
-                self.assertEqual(ours_with_plans(64, 64, '--cut', our_cut), reference)
+                self.assert_parity(64, 64, arguments=('--cut', our_cut), threads=threads, cut=cut)
 
     def test_weak_palindromes(self):
         for weak in range(3, 10):
             with self.subTest(weak=weak):
-                reference = run_reference(20, 24, ['TP_WEAKPAL=%d' % weak])
-                pruned = ours_with_plans(20, 24, '--weak', weak)
+                pruned, pruned_no_sieve = self.assert_parity(20, 24, environment=['TP_WEAKPAL=%d' % weak],
+                                                             arguments=('--weak', weak))
                 unpruned = ours(20, 24, '--weak', weak, '--no-prune')
-                self.assertEqual(pruned, reference)
-                self.assertEqual({bits: signature[3] for bits, signature in pruned.items()},
-                                 {bits: signature[3] for bits, signature in unpruned.items()})
+                unpruned_no_sieve = ours(20, 24, '--weak', weak, '--no-prune', '--no-mod11')
+                for with_pruning, without in ((pruned, unpruned), (pruned_no_sieve, unpruned_no_sieve)):
+                    self.assertEqual({bits: signature[3] for bits, signature in with_pruning.items()},
+                                     {bits: signature[3] for bits, signature in without.items()})
                 self.assertTrue(any(signature[3] for signature in pruned.values()))
+
+    def test_plans_do_not_depend_on_configuration(self):
+        # The plan directory is keyed by hex range only, so every configuration must dump identical plans. Hex 24
+        # has a dual level at every bit length and stays small even with TP_WEAKPAL=3 (weak runs barely prune).
+        root = PLAN_ROOT / 'configuration'
+        configurations = {'default': ((), 2, None), 'weak': (['TP_WEAKPAL=3'], 2, None),
+                          'offset': (['TP_OFFSET=123456789'], 2, None), 'no_mod11': (['TP_NOMOD11=1'], 2, None),
+                          'serial': ((), 1, None), 'cut4': ((), 2, 4)}
+        dumps = {}
+        for name, (environment, threads, cut) in configurations.items():
+            run_reference(24, 24, environment, threads, cut, directory=root / name)
+            dumps[name] = {path.name: path.read_text() for path in sorted((root / name).glob('*.plan'))}
+        self.assertEqual(sorted(dumps['default']), ['93.plan', '94.plan', '95.plan', '96.plan'])
+        self.assertTrue(all('\nlevel ' in text for text in dumps['default'].values()))
+        for name, files in dumps.items():
+            with self.subTest(configuration=name):
+                self.assertEqual(files, dumps['default'])
+
+    def test_mod11_sieve_uses_true_digit_count(self):
+        # 1030953209871 = 0xF00999900F (B=40) has 13 digits, one more than 2^39, and is not divisible by 11. His
+        # dec_digits_of reports 12 digits, so his sieve drops it under TP_WEAKPAL=1 unless TP_NOMOD11=1. The odd
+        # true length means a sound sieve must keep it.
+        planted = 1030953209871
+        self.assertEqual((planted.bit_length(), len(str(planted)), planted % 11), (40, 13, 2))
+        run_reference(10, 10)                       # dumps the hex 10 plans
+        for arguments in (('--weak', 1), ('--weak', 1, '--no-prune')):
+            with self.subTest(arguments=arguments):
+                self.assertIn(planted, ours_with_plans(10, 10, *arguments)[40][3])
 
     def test_planted_offset(self):
         bit_length = 159
@@ -241,9 +294,9 @@ class ParityTests(unittest.TestCase):
         offset = palindrome - planted
         self.assertGreater(offset, 0)
         length = hex_length(bit_length)
-        reference = run_reference(length, length, ['TP_OFFSET=%d' % offset])
-        mine = ours_with_plans(length, length, '--offset', offset)
-        self.assertEqual(mine, reference)
+        mine = self.assert_parity(length, length, environment=['TP_OFFSET=%d' % offset],
+                                  arguments=('--offset', offset))[0]
+        self.assertTrue(sieve_parity_holds(bit_length))
         self.assertIn(palindrome, mine[bit_length][3])
 
 

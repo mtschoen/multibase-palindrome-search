@@ -70,19 +70,13 @@ int search_tables_build(search_tables *tables, const length_plan *plan, const se
     tables->prune_enabled = options->prune_enabled;
     tables->weak = options->weak;
     tables->offset_enabled = options->offset_enabled;
-    tables->mod11_enabled = !options->offset_enabled;
+    tables->mod11_enabled = options->mod11_enabled && !options->offset_enabled;
     if (options->offset_enabled) tables->offset = options->offset;
     tables->root_residue11 = wide_mod_small(&plan->root_lo, 11);
     decimal_t offset_decimal;
     decimal_from_wide(&tables->root_decimal, &plan->root_lo);
     decimal_from_wide(&offset_decimal, &tables->offset);
     decimal_add(&tables->root_decimal, &tables->root_decimal, &offset_decimal);
-    wide_t power_of_two;
-    wide_from_u64(&power_of_two, 1);
-    for (int bits = 1; bits <= DUAL_MAX_BITS; bits++) {
-        tables->power_of_two_digits[bits] = wide_to_decimal(&power_of_two, digits);
-        wide_shift_left_one(&power_of_two);
-    }
     wide_from_u64(&tables->power_of_ten[0], 1);
     for (int index = 1; index < DUAL_DECIMAL_DIGITS; index++) {
         tables->power_of_ten[index] = tables->power_of_ten[index - 1];

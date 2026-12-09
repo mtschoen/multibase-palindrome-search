@@ -15,6 +15,9 @@
  * passes the leaf check and a prune when it does not.
  * Not mirrored (speed only): sibling-shared window products, the chunk
  * kernel's prefetching, and hi (no decision of the fast path reads it).
+ * Deliberate difference: the mod 11 sieve uses the true decimal length (his
+ * dec_digits_of returns the length of 2^(B-1)), so counts equal his only with
+ * the sieve off or where [2^(B-1), 2^B) holds no power of ten.
  * Device-safe: no libc, no 128-bit types, no recursion.
  */
 #ifndef DUAL_SEARCH_STEP_H
@@ -28,7 +31,7 @@ typedef struct {
     int sites;                                  /* 4 * hex_length */
     int word_bits;                              /* 64 * ceil(sites / 64): his accumulator width */
     int prune_enabled;                          /* 0 with --no-prune: no 2-adic, no dual test */
-    int mod11_enabled;                          /* his leaf sieve; off in offset mode, as in his engine */
+    int mod11_enabled;                          /* leaf sieve; off in offset mode (as in his engine) and with --no-mod11 */
     int weak;                                   /* TEST ONLY (TP_WEAKPAL): 0, or digits that must mirror */
     int offset_enabled;                         /* TEST ONLY (TP_OFFSET): search N with N + offset a palindrome */
     wide_t offset;
@@ -37,7 +40,6 @@ typedef struct {
     decimal_t first_set[DUAL_MAX_LEVELS][16];   /* bits of orbits first assigned at the level, set by the digit */
     uint32_t add11[DUAL_MAX_LEVELS][16];        /* the same bits mod 11 */
     int width_digits[DUAL_MAX_LEVELS];          /* digits of hi - lo after the level (his ddig) */
-    int power_of_two_digits[DUAL_MAX_BITS + 1]; /* [b]: digits of 2^(b-1), his dec_digits_of estimate */
     decimal_t threshold[DUAL_MAX_LEVELS];       /* 10^width_digits - width (his dstr / thr) */
     wide_t power_of_ten[DUAL_DECIMAL_DIGITS];   /* 10^i mod 2^512 */
     residue_t dual_add[DUAL_MAX_DUAL_LEVELS][16];   /* first_set mod 5^K, plain */
@@ -180,34 +182,6 @@ DUAL_HD static inline void search_add_reversed(const search_tables *tables, wide
     }
 }
 
-/* The digit count his mod 11 sieve uses (dec_digits_of). Its loop steps the estimate digits(2^(bits-1)) down
- * while lo < 10^estimate and up while lo >= 10^estimate, never stopping for lo >= 10, so after its 8 rounds it
- * returns the estimate itself, which is one below the true count when lo >= 10^digits(2^(bits-1)). Mirrored
- * round by round; the estimate comes from an exact table (his double product equals it for every bits <= 2048). */
-DUAL_HD static inline int search_reference_digit_count(const search_tables *tables, const wide_t *lo, int true_digits)
-{
-    int bits = 0;
-    for (int index = DUAL_WIDE_LIMBS - 1; index >= 0 && !bits; index--) {
-        for (int bit = 31; bit >= 0 && !bits; bit--) {
-            if ((lo->limb[index] >> bit) & 1u) bits = 32 * index + bit + 1;
-        }
-    }
-    if (bits <= 1) return 1;
-    int estimate = tables->power_of_two_digits[bits];
-    for (int round = 0; round < 8; round++) {
-        if (estimate > 1 && true_digits <= estimate) {          /* lo < 10^estimate */
-            estimate--;
-            continue;
-        }
-        if (true_digits > estimate) {                           /* lo >= 10^estimate */
-            estimate++;
-            continue;
-        }
-        return estimate;
-    }
-    return estimate;
-}
-
 DUAL_HD static inline int search_leaf_accepts(const search_tables *tables, const decimal_t *decimal, int digit_count)
 {
     if (tables->weak) {
@@ -247,9 +221,10 @@ DUAL_HD static inline int search_child(const length_plan *plan, const search_tab
     decimal_add(&out->decimal, &frame->decimal, &tables->first_set[depth][child]);
     const int digit_count = decimal_digit_count(&out->decimal);
     if (depth == plan->depth_max - 1) {
-        /* An even-length decimal palindrome is divisible by 11 (his sieve, with his digit count). */
-        int accepted = !(tables->mod11_enabled && residue11
-                         && (search_reference_digit_count(tables, lo, digit_count) & 1) == 0);
+        /* An even-length decimal palindrome is divisible by 11. The parity comes from the true digit count; his
+         * engine takes it from dec_digits_of, which returns the digit count of 2^(B-1) and so prunes odd-length
+         * values one digit longer than that (not mirrored: unsound). */
+        int accepted = !(tables->mod11_enabled && residue11 && (digit_count & 1) == 0);
         if (accepted) accepted = search_leaf_accepts(tables, &out->decimal, digit_count);
         search_undo_child(plan, depth, child, lo);
         if (!accepted) {
