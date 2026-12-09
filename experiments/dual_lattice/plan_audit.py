@@ -9,9 +9,11 @@ A plan is named `<bit length>.plan` inside a plan directory. A missing, unreadab
 whose own `bits` header disagrees with its file name, is a PlanAuditError: no search may use it.
 """
 
+import contextlib
 import dataclasses
 import hashlib
 import pathlib
+import tempfile
 
 from experiments.dual_lattice import verify_plan
 
@@ -28,6 +30,7 @@ class VerifiedPlan:
     sha256: str
     levels_checked: int
     windows_checked: int
+    data: bytes = dataclasses.field(default=b'', repr=False, compare=False)   # the verified bytes
 
 
 def plan_path(plan_directory, bit_length):
@@ -51,12 +54,23 @@ def verify_one_plan(plan_directory, bit_length, verifier=verify_plan.verify_plan
         raise PlanAuditError('B=%d: plan %s failed verification: %s' % (bit_length, path, error)) from None
     if report.bit_length != bit_length:
         raise PlanAuditError('B=%d: plan %s describes bit length %d' % (bit_length, path, report.bit_length))
-    return VerifiedPlan(bit_length, sha256_of_bytes(data), report.levels_checked, report.windows_checked)
+    return VerifiedPlan(bit_length, sha256_of_bytes(data), report.levels_checked, report.windows_checked, data)
 
 
 def verify_plans(plan_directory, bit_lengths, verifier=verify_plan.verify_plan_bytes):
     """Verify every plan of the bit lengths; all must pass. Returns {bit_length: VerifiedPlan}."""
     return {bits: verify_one_plan(plan_directory, bits, verifier) for bits in bit_lengths}
+
+
+@contextlib.contextmanager
+def private_verified_copy(plan_directory, bit_lengths, verifier=verify_plan.verify_plan_bytes):
+    """Verify the plans, then yield (verified, private directory) holding a copy written from the verified bytes.
+    A search must read the private copy, so a later change to the shared plan files cannot reach it."""
+    verified = verify_plans(plan_directory, bit_lengths, verifier)
+    with tempfile.TemporaryDirectory(prefix='verified_plans_') as private:
+        for bits, plan in verified.items():
+            plan_path(private, bits).write_bytes(plan.data)
+        yield verified, pathlib.Path(private)
 
 
 def confirm_unchanged(plan_directory, verified):

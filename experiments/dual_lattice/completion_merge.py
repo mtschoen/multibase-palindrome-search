@@ -7,6 +7,8 @@ it adds no search logic. Counts are Python integers throughout: an aggregate can
 
 import dataclasses
 
+from experiments.dual_lattice import plan_audit
+
 
 class MergeError(Exception):
     """Inconsistent completion records."""
@@ -23,21 +25,34 @@ class MergedLength:
     leaves: int
     hits: list
     cut: int
+    verification: str = 'in-run'   # 'legacy-audit' when any shard is backed only by a later audit
+    verifier_commits: list = dataclasses.field(default_factory=list)
 
 
-def verified_plan_hash(entry, audits):
-    """The verified plan hash of a record: its own field, or for a record from before plan verification the hash a
-    successful audit computed for the very plan the record says it used. None when neither exists."""
+def plan_backing(entry, audits):
+    """What backs a record's plan: (hash, kind, verifier commit). kind is 'in-run' for a record whose own run
+    verified the plans (marker present, hash equal to its plan_sha256), or 'legacy-audit' for a record from before
+    plan verification whose recorded plan hash a successful audit by the current verifier reproduced. The legacy kind
+    is weaker: the recorded hash was a snapshot taken before the run, with no check after it."""
     bits = str(entry['bit_length'])
+    recorded = (entry.get('plan_sha256') or {}).get(bits)
     own = (entry.get('verified_plan_sha256') or {}).get(bits)
     if own:
-        return own
-    recorded = (entry.get('plan_sha256') or {}).get(bits)
+        marker = entry.get('plan_verified') or {}
+        if not marker.get('verifier') or not marker.get('git_commit'):
+            raise MergeError('bit length %s: record has a verified hash but no plan_verified marker naming the '
+                             'verifier and commit' % bits)
+        if own != recorded:
+            raise MergeError('bit length %s: verified_plan_sha256 %s differs from plan_sha256 %s'
+                             % (bits, own, recorded))
+        return own, 'in-run', marker['git_commit']
     for audit in audits:
         if (audit.get('bit_length') == entry['bit_length'] and audit.get('verified') and recorded
-                and audit.get('verified_plan_sha256') == recorded):
-            return recorded
-    return None
+                and audit.get('verified_plan_sha256') == recorded
+                and audit.get('verifier') == plan_audit.VERIFIER_NAME and audit.get('git_commit')):
+            return recorded, 'legacy-audit', audit['git_commit']
+    raise MergeError('bit length %s shard %d/%d: no verified plan hash (run audit-plans for records from before plan '
+                     'verification)' % (bits, entry['shard'], entry['shard_total']))
 
 
 def merge_records(records, audits=()):
@@ -46,14 +61,15 @@ def merge_records(records, audits=()):
     shards = {}
     provenance = {}
     plans = {}
+    kinds = {}
+    commits = {}
     for entry in records:
         key = (entry['bit_length'], entry['shard_total'], entry['shard'])
         if not 0 <= entry['shard'] < entry['shard_total']:
             raise MergeError('bit length %d: shard %d outside 0..%d' % (key[0], key[2], key[1] - 1))
-        plan = verified_plan_hash(entry, audits)
-        if plan is None:
-            raise MergeError('bit length %d shard %d/%d: no verified plan hash (run audit-plans for records from '
-                             'before plan verification)' % (key[0], key[2], key[1]))
+        plan, kind, verifier_commit = plan_backing(entry, audits)
+        kinds.setdefault(key[0], set()).add(kind)
+        commits.setdefault(key[0], set()).add(verifier_commit)
         plans.setdefault(key[0], set()).add(plan)
         if len(plans[key[0]]) > 1:
             raise MergeError('bit length %d: records used different plans: %s' % (key[0], sorted(plans[key[0]])))
@@ -80,7 +96,8 @@ def merge_records(records, audits=()):
         hits = sorted({int(hit) for signature in by_shard.values() for hit in signature[3]})
         candidate = MergedLength(bits, total, not missing, missing, sum(s[0] for s in by_shard.values()),
                                  sum(s[1] for s in by_shard.values()), sum(s[2] for s in by_shard.values()),
-                                 hits, cuts.pop())
+                                 hits, cuts.pop(), 'in-run' if kinds[bits] == {'in-run'} else 'legacy-audit',
+                                 sorted(commits[bits]))
         previous = merged.get(bits)
         if previous is None or (candidate.complete and not previous.complete):
             merged[bits] = candidate

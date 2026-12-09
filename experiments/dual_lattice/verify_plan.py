@@ -55,7 +55,7 @@ def window_values(multiplier, masks, modulus):
 
 def _split_pairs(text):
     pairs = []
-    for line_number, line in enumerate(text.splitlines(), 1):
+    for line_number, line in enumerate(text.split('\n'), 1):
         fields = line.split()
         if fields:
             pairs.append((line_number, fields))

@@ -14,7 +14,8 @@ Subcommands:
 
 A completion record is written only when every plan was verified (plan_audit.py, in-process, on the bytes that are
 hashed) before the search started, the process exited 0, the plans are byte-identical after the run, and every bit
-length of the hex length (4H-3 to 4H) printed a `length` line with complete=1. Counts are Python integers throughout; an aggregate can pass 64 bits.
+length of the hex length (4H-3 to 4H) printed a `length` line with complete=1. Counts are Python integers
+throughout; an aggregate can pass 64 bits.
 """
 
 import argparse
@@ -30,7 +31,7 @@ import sys
 import time
 
 from experiments.dual_lattice import measure_growth, plan_audit
-from experiments.dual_lattice.completion_merge import MergedLength, MergeError, merge_records, verified_plan_hash  # noqa: F401
+from experiments.dual_lattice.completion_merge import MergeError, merge_records
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXECUTABLE_SUFFIX = '.exe' if sys.platform == 'win32' else ''
@@ -176,22 +177,23 @@ def gpu_command(binary, hex_length, shard, plan_directory, device, cut, sieve=Tr
     return command
 
 
-def run_hex_length(command, hex_length, shard, plan_directory, completions_path, raw_path, identity=run_identity,
-                   binary_path=GPU_BINARY, timeout=None):
-    """Run one hex length; append its completion records only when it is fully and cleanly complete."""
+def run_hex_length(command_builder, hex_length, shard, plan_directory, completions_path, raw_path,
+                   identity=run_identity, binary_path=GPU_BINARY, timeout=None):
+    """Run one hex length; append its completion records only when it is fully and cleanly complete.
+
+    The plans are verified (cached ones too) and the search runs from a private copy of the verified bytes:
+    command_builder(private_plan_directory) returns the command, so the verified files and the --plan-dir the
+    search reads cannot diverge. The copy is re-hashed after the run."""
     expected = bit_lengths_of(hex_length)
     try:
-        verified = plan_audit.verify_plans(plan_directory, expected)   # also for cached plans
+        with plan_audit.private_verified_copy(plan_directory, expected) as (verified, private_directory):
+            provenance = identity(binary_path, plan_directory, expected)   # snapshot before the run
+            provenance.update(plan_audit.verification_fields(verified, provenance['git_commit']))
+            provenance['plan_sha256'] = provenance['verified_plan_sha256']
+            exit_code, text, _ = execute(command_builder(private_directory), raw_path, timeout)
+            plan_audit.confirm_unchanged(private_directory, verified)
     except plan_audit.PlanAuditError as error:
-        raise RunError('plan not verified, no search run, no records written: %s' % error)
-    provenance = identity(binary_path, plan_directory, expected)   # snapshot before the run
-    provenance.update(plan_audit.verification_fields(verified, provenance['git_commit']))
-    provenance['plan_sha256'] = provenance['verified_plan_sha256']
-    exit_code, text, _ = execute(command, raw_path, timeout)
-    try:
-        plan_audit.confirm_unchanged(plan_directory, verified)
-    except plan_audit.PlanAuditError as error:
-        raise RunError('%s; no records written' % error)
+        raise RunError('plan not verified or changed, no records written: %s' % error)
     if exit_code != 0:
         raise RunError('exit code %d; no records written (output in %s)' % (exit_code, raw_path))
     lengths = parse_length_lines(text)
@@ -344,7 +346,9 @@ def command_run(arguments):
         plan_directory = plan_directory_for(hex_length, arguments.plan_dir)
         if arguments.dump_plans and not list(plan_directory.glob('*.plan')):
             dump_plans(hex_length, os.cpu_count(), plan_directory, arguments.timeout)
-        command = gpu_command(GPU_BINARY, hex_length, shard, plan_directory, arguments.device, arguments.cut)
+        def command(private_directory, hex_length=hex_length):
+            return gpu_command(GPU_BINARY, hex_length, shard, private_directory, arguments.device, arguments.cut)
+
         label = 'hex%d_shard%s' % (hex_length, '%d_of_%d' % shard if shard else 'all')
         try:
             written = run_hex_length(command, hex_length, shard, plan_directory, COMPLETIONS_PATH,
@@ -376,8 +380,9 @@ def command_merge(arguments):
     for bits, entry in sorted(merged.items()):
         state = 'complete' if entry.complete else 'INCOMPLETE (missing shards %s of %d)' % (
             entry.missing_shards, entry.shard_total)
-        print('B=%d shards=%d %s nodes=%d prunes=%d leaves=%d hits=%d cut=%s' % (
-            bits, entry.shard_total, state, entry.nodes, entry.prunes, entry.leaves, len(entry.hits), entry.cut))
+        print('B=%d shards=%d %s nodes=%d prunes=%d leaves=%d hits=%d cut=%s verification=%s verifier_commits=%s' % (
+            bits, entry.shard_total, state, entry.nodes, entry.prunes, entry.leaves, len(entry.hits), entry.cut,
+            entry.verification, ','.join(entry.verifier_commits)))
         if entry.complete:
             total += entry.nodes
     print('total nodes over complete bit lengths: %d' % total)
@@ -410,12 +415,14 @@ def command_bench(arguments):
         print('dumping plans for hex %d (not timed)' % hex_length)
         dump_plans(hex_length, threads, plan_directory, arguments.timeout)
     try:
-        result = bench_hex(hex_length, lambda: timed_reference(hex_length, threads, arguments.timeout),
-                           lambda: timed_gpu(hex_length, plan_directory, arguments.device, arguments.timeout),
-                           lambda: timed_reference(hex_length, threads, arguments.timeout, sieve=False),
-                           lambda: timed_gpu(hex_length, plan_directory, arguments.device, arguments.timeout,
-                                             sieve=False))
-    except (BenchError, RunError) as error:
+        with plan_audit.private_verified_copy(plan_directory, bit_lengths_of(hex_length)) as (verified, private):
+            result = bench_hex(
+                hex_length, lambda: timed_reference(hex_length, threads, arguments.timeout),
+                lambda: timed_gpu(hex_length, private, arguments.device, arguments.timeout),
+                lambda: timed_reference(hex_length, threads, arguments.timeout, sieve=False),
+                lambda: timed_gpu(hex_length, private, arguments.device, arguments.timeout, sieve=False))
+            plan_audit.confirm_unchanged(private, verified)
+    except (BenchError, RunError, plan_audit.PlanAuditError) as error:
         print('ERROR: %s' % error)
         return 1
     entry = dataclasses.asdict(result)

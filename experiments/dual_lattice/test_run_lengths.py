@@ -57,8 +57,16 @@ def plan_hash(directory, bits):
     return hashlib.sha256((directory / ('%d.plan' % bits)).read_bytes()).hexdigest()
 
 
+def fixed(command):
+    """A command builder that ignores the private plan directory (the fake processes do not read plans)."""
+    return lambda plan_directory: command
+
+
 def record(bit_length, shard, total, nodes=10, cut=12, hits=(), plan='h'):
-    return {'verified_plan_sha256': {str(bit_length): plan}, 'hex_length': (bit_length + 3) // 4, 'bit_length': bit_length, 'shard': shard, 'shard_total': total,
+    verified = {'verifier': plan_audit.VERIFIER_NAME, 'git_commit': 'abc123'}
+    return {'verified_plan_sha256': {str(bit_length): plan}, 'plan_sha256': {str(bit_length): plan},
+            'plan_verified': verified, 'hex_length': (bit_length + 3) // 4, 'bit_length': bit_length,
+            'shard': shard, 'shard_total': total,
             'nodes': nodes, 'prunes': 1, 'leaves': 0, 'hits': [str(hit) for hit in hits], 'cut': cut}
 
 
@@ -75,7 +83,7 @@ class RunTests(unittest.TestCase):
     def run_mode(self, mode, shard=None):
         command = [sys.executable, '-B', str(self.script), mode] + (['--shard', '%d/%d' % shard] if shard else [])
         return run_lengths.run_hex_length(
-            command, 3, shard, self.directory / 'plans', self.completions, self.directory / 'raw.txt',
+            fixed(command), 3, shard, self.directory / 'plans', self.completions, self.directory / 'raw.txt',
             identity=FakeIdentity(), binary_path=self.script)
 
     def lines(self):
@@ -90,7 +98,7 @@ class RunTests(unittest.TestCase):
         # a truncated exit-0 output: hex 3 covers bit lengths 9..12, only two printed
         command = [sys.executable, '-B', '-c', 'print("length B=9 nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12")']
         with self.assertRaises(run_lengths.RunError):
-            run_lengths.run_hex_length(command, 3, None, self.directory / 'plans', self.completions,
+            run_lengths.run_hex_length(fixed(command), 3, None, self.directory / 'plans', self.completions,
                                        self.directory / 'raw.txt', identity=FakeIdentity(), binary_path=self.script)
         self.assertEqual(self.lines(), [])
 
@@ -114,7 +122,7 @@ class RunTests(unittest.TestCase):
                 print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12 shard=0/3" % bits)
             ''')]
         with self.assertRaises(run_lengths.RunError):
-            run_lengths.run_hex_length(command, 3, (1, 3), self.directory / 'plans', self.completions,
+            run_lengths.run_hex_length(fixed(command), 3, (1, 3), self.directory / 'plans', self.completions,
                                        self.directory / 'raw.txt', identity=FakeIdentity(), binary_path=self.script)
         self.assertEqual(self.lines(), [])
 
@@ -124,18 +132,19 @@ class RunTests(unittest.TestCase):
                 print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
             ''')]
         with self.assertRaises(run_lengths.RunError):
-            run_lengths.run_hex_length(command, 3, (1, 3), self.directory / 'plans', self.completions,
+            run_lengths.run_hex_length(fixed(command), 3, (1, 3), self.directory / 'plans', self.completions,
                                        self.directory / 'raw.txt', identity=FakeIdentity(), binary_path=self.script)
         self.assertEqual(self.lines(), [])
 
     def test_malformed_length_line_is_a_run_error(self):
         command = [sys.executable, '-B', '-c', 'print("length B=9 nodes=oops")']
         with self.assertRaises(run_lengths.RunError):
-            run_lengths.run_hex_length(command, 3, None, self.directory / 'plans', self.completions,
+            run_lengths.run_hex_length(fixed(command), 3, None, self.directory / 'plans', self.completions,
                                        self.directory / 'raw.txt', identity=FakeIdentity(), binary_path=self.script)
 
     def run_command(self, command):
-        return run_lengths.run_hex_length(command, 3, None, self.plans, self.completions, self.directory / 'raw.txt',
+        return run_lengths.run_hex_length(fixed(command), 3, None, self.plans, self.completions,
+                                          self.directory / 'raw.txt',
                                           identity=FakeIdentity(), binary_path=self.script)
 
     def test_tampered_plan_is_rejected_before_any_search(self):
@@ -170,17 +179,48 @@ class RunTests(unittest.TestCase):
             self.assertEqual(entry['plan_sha256'], entry['verified_plan_sha256'])
         self.assertEqual([json.loads(line) for line in self.lines()], written)
 
-    def test_plan_changed_during_the_run_is_rejected(self):
-        command = [sys.executable, '-B', '-c', textwrap.dedent('''
+    def test_private_copy_changed_during_the_run_is_rejected(self):
+        script = textwrap.dedent('''
             import sys
-            with open(sys.argv[1], 'a') as plan:
+            with open(sys.argv[1] + '/10.plan', 'a') as plan:
                 plan.write('window 1 1 1\\n')
             for bits in range(9, 13):
                 print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
-            '''), str(self.plans / '10.plan')]
+            ''')
+        builder = lambda plan_directory: [sys.executable, '-B', '-c', script, str(plan_directory)]
         with self.assertRaisesRegex(run_lengths.RunError, 'B=10.*changed after verification'):
-            self.run_command(command)
+            run_lengths.run_hex_length(builder, 3, None, self.plans, self.completions, self.directory / 'raw.txt',
+                                       identity=FakeIdentity(), binary_path=self.script)
         self.assertEqual(self.lines(), [])
+
+    def test_search_reads_a_private_copy_of_the_verified_bytes(self):
+        seen = {}
+
+        def builder(plan_directory):
+            seen['directory'] = pathlib.Path(plan_directory)
+            seen['bytes'] = {bits: (seen['directory'] / ('%d.plan' % bits)).read_bytes() for bits in range(9, 13)}
+            return [sys.executable, '-B', str(self.script), 'complete']
+
+        shared_bytes = {bits: (self.plans / ('%d.plan' % bits)).read_bytes() for bits in range(9, 13)}
+        run_lengths.run_hex_length(builder, 3, None, self.plans, self.completions, self.directory / 'raw.txt',
+                                   identity=FakeIdentity(), binary_path=self.script)
+        self.assertNotEqual(seen['directory'], self.plans)
+        self.assertEqual(seen['bytes'], shared_bytes)
+
+    def test_swapping_the_shared_plan_during_the_run_cannot_matter(self):
+        original = plan_hash(self.plans, 10)
+        script = textwrap.dedent('''
+            import sys
+            with open(sys.argv[1], 'a') as plan:
+                plan.write('garbage\\n')
+            for bits in range(9, 13):
+                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
+            ''')
+        builder = lambda plan_directory: [sys.executable, '-B', '-c', script, str(self.plans / '10.plan')]
+        written = run_lengths.run_hex_length(builder, 3, None, self.plans, self.completions,
+                                             self.directory / 'raw.txt', identity=FakeIdentity(),
+                                             binary_path=self.script)
+        self.assertEqual(written[1]['verified_plan_sha256']['10'], original)
 
     def test_unchanged_plans_pass_the_after_run_check(self):
         self.assertEqual(len(self.run_mode('complete')), 4)
@@ -207,6 +247,41 @@ class RunTests(unittest.TestCase):
         self.assertEqual(command[1:3], ['100', '100'])
         for flag, value in (('--plan-dir', 'plans'), ('--device', '1'), ('--shard', '1/4'), ('--cut', '12')):
             self.assertEqual(command[command.index(flag) + 1], value)
+
+
+class BenchVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.directory, ignore_errors=True))
+        self.plans = self.directory / 'plans'
+        write_plans(self.plans)
+        self.arguments = run_lengths.build_parser().parse_args(
+            ['bench', '--hex', '3', '--plan-dir', str(self.plans)])
+
+    def test_tampered_plan_stops_bench_before_any_timed_run(self):
+        (self.plans / '10.plan').write_text('bits 10\n', newline='\n')
+        with mock.patch.object(run_lengths, 'timed_gpu') as gpu, mock.patch.object(run_lengths, 'timed_reference') \
+                as reference:
+            self.assertEqual(run_lengths.command_bench(self.arguments), 1)
+        gpu.assert_not_called()
+        reference.assert_not_called()
+
+    def test_bench_searches_a_private_copy_of_verified_plans(self):
+        seen = []
+
+        def fake_gpu(hex_length, plan_directory, device, timeout, sieve=True):
+            seen.append(sorted(path.name for path in pathlib.Path(plan_directory).glob('*.plan')))
+            self.assertNotEqual(pathlib.Path(plan_directory), self.plans)
+            return {}, 1.0
+
+        def fake_bench(hex_length, reference, gpu, *rest):
+            gpu()
+            raise run_lengths.BenchError('stop after the gpu side')
+
+        with mock.patch.object(run_lengths, 'timed_gpu', fake_gpu), mock.patch.object(
+                run_lengths, 'bench_hex', fake_bench):
+            self.assertEqual(run_lengths.command_bench(self.arguments), 1)
+        self.assertEqual(seen, [['10.plan', '11.plan', '12.plan', '9.plan']])
 
 
 class MergeTests(unittest.TestCase):
@@ -260,6 +335,37 @@ class MergeTests(unittest.TestCase):
     def test_unsharded_record_is_complete(self):
         self.assertTrue(run_lengths.merge_records([record(9, 0, 1)])[9].complete)
 
+    def test_in_run_record_needs_the_marker_and_consistent_hashes(self):
+        no_marker = {key: value for key, value in record(400, 0, 1).items() if key != 'plan_verified'}
+        with self.assertRaisesRegex(run_lengths.MergeError, 'plan_verified'):
+            run_lengths.merge_records([no_marker])
+        diverged = {**record(400, 0, 1), 'plan_sha256': {'400': 'other'}}
+        with self.assertRaisesRegex(run_lengths.MergeError, 'differs from plan_sha256'):
+            run_lengths.merge_records([diverged])
+
+    def test_merged_length_states_the_kind_of_verification(self):
+        legacy = {key: value for key, value in record(401, 0, 1).items()
+                  if key not in ('verified_plan_sha256', 'plan_verified')}
+        legacy['plan_sha256'] = {'401': 'p'}
+        audit = {'record_type': 'plan_audit', 'bit_length': 401, 'verified': True, 'verified_plan_sha256': 'p',
+                 'verifier': plan_audit.VERIFIER_NAME, 'git_commit': 'audit-commit'}
+        merged = run_lengths.merge_records([record(400, 0, 1), legacy], [audit])
+        self.assertEqual(merged[400].verification, 'in-run')
+        self.assertEqual(merged[400].verifier_commits, ['abc123'])
+        self.assertEqual(merged[401].verification, 'legacy-audit')
+        self.assertEqual(merged[401].verifier_commits, ['audit-commit'])
+
+    def test_audit_without_the_verifier_identity_is_not_accepted(self):
+        legacy = {key: value for key, value in record(400, 0, 1).items()
+                  if key not in ('verified_plan_sha256', 'plan_verified')}
+        legacy['plan_sha256'] = {'400': 'p'}
+        audit = {'record_type': 'plan_audit', 'bit_length': 400, 'verified': True, 'verified_plan_sha256': 'p',
+                 'verifier': plan_audit.VERIFIER_NAME, 'git_commit': 'c'}
+        for broken in ({**audit, 'verifier': 'other'}, {**audit, 'git_commit': None},
+                       {key: value for key, value in audit.items() if key != 'verifier'}):
+            with self.subTest(audit=broken), self.assertRaisesRegex(run_lengths.MergeError, 'no verified plan hash'):
+                run_lengths.merge_records([legacy], [broken])
+
     def test_record_without_a_verified_plan_hash_is_refused(self):
         bare = {key: value for key, value in record(400, 0, 1).items() if key != 'verified_plan_sha256'}
         with self.assertRaisesRegex(run_lengths.MergeError, 'no verified plan hash'):
@@ -277,9 +383,11 @@ class MergeTests(unittest.TestCase):
                                        record(400, 1, 2, plan='b')])
 
     def test_legacy_record_is_accepted_when_an_audit_verified_the_same_plan(self):
-        legacy = {key: value for key, value in record(400, 0, 1).items() if key != 'verified_plan_sha256'}
+        legacy = {key: value for key, value in record(400, 0, 1).items()
+                  if key not in ('verified_plan_sha256', 'plan_verified')}
         legacy['plan_sha256'] = {'400': 'p'}
-        audit = {'record_type': 'plan_audit', 'bit_length': 400, 'verified': True, 'verified_plan_sha256': 'p'}
+        audit = {'record_type': 'plan_audit', 'bit_length': 400, 'verified': True, 'verified_plan_sha256': 'p',
+                 'verifier': plan_audit.VERIFIER_NAME, 'git_commit': 'c'}
         self.assertTrue(run_lengths.merge_records([legacy], [audit])[400].complete)
         for bad in ({**audit, 'verified_plan_sha256': 'q'}, {**audit, 'verified': False, 'verified_plan_sha256': None}):
             with self.subTest(audit=bad), self.assertRaisesRegex(run_lengths.MergeError, 'no verified plan hash'):
@@ -326,14 +434,17 @@ class AuditPlansTests(unittest.TestCase):
         self.assertTrue(by_bits[10]['verified'])
 
     def test_merge_command_uses_the_sidecar_audits(self):
-        legacy = {key: value for key, value in record(9, 0, 1).items() if key != 'verified_plan_sha256'}
+        legacy = {key: value for key, value in record(9, 0, 1).items()
+                  if key not in ('verified_plan_sha256', 'plan_verified')}
         legacy['plan_sha256'] = {'9': plan_hash(self.plans, 9)}
         self.completions.write_text(json.dumps(legacy) + '\n')
         arguments = run_lengths.build_parser().parse_args(
             ['merge', '--completions', str(self.completions), '--audits', str(self.audits)])
         self.assertEqual(run_lengths.command_merge(arguments), 1)   # no audit yet: refused
         self.audit()
-        self.assertEqual(run_lengths.command_merge(arguments), 0)
+        with mock.patch('builtins.print') as printed:
+            self.assertEqual(run_lengths.command_merge(arguments), 0)
+        self.assertIn('verification=legacy-audit', ' '.join(str(call.args[0]) for call in printed.call_args_list))
 
 
 class BenchTests(unittest.TestCase):
