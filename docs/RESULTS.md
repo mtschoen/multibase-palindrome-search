@@ -182,3 +182,80 @@ the listed amount. These remain historical comparisons, not pruning forecasts.
 | 51 or 52 | 2^52 | 65 days | 18 h |
 | 55 or 56 | 2^56 | 2.9 years | 11.9 days |
 | 63 or 64 | 2^64 | about 730 years | about 8.4 years |
+
+## Growth past 2^472
+
+The dual-lattice search (bases 2, 10 and 16 jointly) is the method and engine of
+MuditAtrey's certified search,
+<https://github.com/MuditAtrey/palindromes-2-10-16>, whose published results stop
+at hex length 118 (2^472). This repository ported it to CUDA and ran hex lengths
+118 to 128 (bit lengths 469 to 512) with both his reference engine (CPU, 32
+threads under WSL) and the CUDA build (RTX 4090), comparing counts per bit
+length. Each hex length covers four bit lengths. Hex 118 reproduces his
+published node total exactly.
+
+| Hex length | Bit lengths | Nodes | Prunes | Leaves | Hits | Reference engine (s) | GPU (s, approx.) | Reference and GPU counts match per bit length |
+|---|---|---|---|---|---|---|---|---|
+| 118 | 469-472 | 52466688904 | 39350016679 | 0 | 0 | 372.0 | 243 | yes |
+| 119 | 473-476 | 13003631048 | 9752723273 | 0 | 0 | 96.7 | 66 | yes |
+| 120 | 477-480 | 25322339642 | 18991754732 | 0 | 0 | 251.4 | 151 | yes |
+| 121 | 481-484 | 17180310058 | 12885232526 | 0 | 0 | 143.6 | 94 | yes |
+| 122 | 485-488 | 52082437756 | 39061828311 | 0 | 0 | 400.9 | 282 | yes |
+| 123 | 489-492 | 67858125114 | 50893593836 | 0 | 0 | 543.5 | 335 | yes |
+| 124 | 493-496 | 115691338124 | 86768503590 | 0 | 0 | 833.9 | 554 | yes |
+| 125 | 497-500 | 125437538202 | 94078153653 | 0 | 0 | 1006.6 | 699 | yes |
+| 126 | 501-504 | 130966069158 | 98224551869 | 0 | 0 | 1430.6 | 758 | yes |
+| 127 | 505-508 | 130355356756 | 97766517567 | 0 | 0 | 1593.5 | 747 | yes |
+| 128 | 509-512 | 93837729722 | 70378297293 | 0 | 0 | 1027.6 | 582 | yes |
+
+Reference seconds are the total line of the reference engine's output. GPU
+seconds are approximate: the GPU run prints no wall time, so each value is the
+modification time of the GPU output file minus that of the reference output file
+(the GPU run starts right after the reference run ends). Node totals across the
+eleven lengths sum to 824201564484; sums use arbitrary-precision integers.
+
+### Growth is not monotone
+
+The node count does not grow steadily with length. Hex 119 (13.0e9 nodes) is
+below hex 118 (52.5e9); hex 121 (17.2e9) is below hex 120 (25.3e9); the count
+then climbs to 131.0e9 at hex 126, and hex 128 (93.8e9) is below hex 127
+(130.4e9). Over hex 119 to 128 the largest total is about 10 times the
+smallest, with no monotone trend, and no length cost more than about 27 minutes
+of reference time. The earlier projection of about 3x more work per additional hex
+length was far too pessimistic.
+
+### Timing caveats
+
+- Reference times are 32 threads on a shared desktop, not an isolated machine.
+- Hex 118 to 126 were run on 2026-12-08 in a window judged quiet (GPU 2 percent,
+  CPU 17 percent).
+- Hex 127 may carry load from CI runners that were busy on the machine around
+  00:47 PST 2026-12-09. Hex 128 ran after those runners were drained.
+- Counts are unaffected by load; only times are.
+
+### Reproduction
+
+```
+python -B -m experiments.dual_lattice.run_lengths run --hex-from H --hex-to H --dump-plans --timeout N
+python -B -m experiments.dual_lattice.verify_plan <plan file>
+```
+
+`--dump-plans` runs the full reference engine, which doubles as the
+cross-check against the GPU counts. The second command is the independent plan
+verifier. Raw logs and completion records stay under ignored `bin/`.
+
+### What is and is not claimed
+
+Claimed: for each of hex 118 to 128 the GPU search wrote explicit completion
+records for all four bit lengths, with nodes, prunes and leaves identical per
+bit length to our build of the reference engine, 0 leaves and 0 hits, and every
+plan passed the independent verifier. The runs cover up to 2^512 pending the
+audit below, and 2^512 is not stated here as a final certified bound.
+
+The independent soundness audit (docs/VERIFICATION.md, section "Soundness of the
+dual-lattice search prunes") is still being applied to these lengths.
+<!-- AUDIT-OUTCOME: to be filled by the controller after the re-audit -->
+
+Leaves were 0 at every one of these lengths, so every branch ended in a prune
+and the result rests on the prune rules and the enumeration, which is what the
+audit examines.
