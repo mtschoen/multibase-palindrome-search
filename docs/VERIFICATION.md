@@ -132,6 +132,561 @@ Python big integers, including `2^256 - 1`. The C representation uses five
 base-`10^19` chunks and a 79-byte decimal buffer. See the experiment notes for
 commands and the optional bucket predicate's separate conservatism argument.
 
+## Soundness of the dual-lattice search prunes
+
+This section proves, from the definitions, that the certified configuration of
+the dual-lattice search (`src/dual/`, `src/tripal_dual_cpu.c`,
+`src/tripal_dual_cuda.cu`) never discards an integer that is a palindrome in
+bases 2, 10 and 16. Parity with MuditAtrey's engine shows the port is
+faithful; this argument does not use his source or comments. "Certified
+configuration" means pruning on, mod 11 sieve on, no `--weak`, no `--offset`,
+plans from `--plan-dir`, and test-only fault injection compiled out
+(`DUAL_AUDIT_FAULT == 0`). Our port has no `TP_CVP`, `TP_SPEC`,
+`TP_DUAL_POOL`, `TP_BLOOM`, `TP_SIEVE` or 5-adic reach code at all, and reads
+no environment variables.
+
+All `file:line` citations in this section refer to the source as of commit
+`5f28f91` (read with `git show 5f28f91:<path>`); later edits shift them.
+
+### Notation
+
+- `B` bit length, `L = ceil(B/4)` hex length, `r = 4L - B` in `{0,1,2,3}`,
+  `depth_max = ceil(L/2)`.
+- Site `s = 4j + t` (`0 <= t <= 3`) is bit `s`, bit `t` of hex digit `j`
+  (digit 0 least significant). Hex mirror `H(4j+t) = 4(L-1-j) + t`; binary
+  mirror `M(s) = B-1-s` for `s < B`. Sites `s >= B` are padding.
+- The level of site `s` is `min(j, L-1-j)`; the level of an orbit is the
+  minimum level of its sites. Level `d` decides hex digits `d` and `L-1-d`.
+- For an integer `n > 0`, `D(n)` is its decimal digit count and `a_i(n)` its
+  `i`-th decimal digit from the top (`a_0` is the leading digit).
+- `rev_p(n) = sum_{i<p} a_i(n) * 10^i` (the top `p` digits reversed).
+
+### Lemma A (orbit structure and leading-digit families)
+
+`M(H(4j+t)) = 4j + (3 - r - t)`. Call `t` low if `t <= 3-r`, high otherwise.
+
+1. For low `t` the composite stays in digit `j` at the low position
+   `3-r-t`. For high `t` it moves to digit `j-1` at the high position
+   `7-r-t`, and it is undefined only at `j = 0`, where `H` lands on digit
+   `L-1` at a high position, which is a padding site (`4(L-1) + t >= B`
+   iff `t >= 4-r`).
+2. So low sites and high sites are each closed under `H` and `M`. Every orbit
+   of high sites, followed down through the composite to digit 0 and mirrored
+   by `H`, contains a padding site: it is forced to 0. Every orbit of low
+   sites is `{4j+t, 4j+3-r-t, 4(L-1-j)+t, 4(L-1-j)+3-r-t}`: it lies in
+   digits `j` and `L-1-j` only, so it has a single level `min(j, L-1-j)`.
+3. The top bit `B-1 = 4(L-1) + (3-r)` is low. Its orbit is
+   `F = {B-1, 4(L-1), 3-r, 0}`, at level 0, forced to 1, and it contains bit 0
+   (every candidate is odd). It contains no padding site, so every `B` in
+   `1..512` is consistent and `length_plan_build` cannot fail there: the
+   forced-value conflict exits (`plan.c:109-112`) need a padding site in `F`,
+   the range exit (`plan.c:78`) needs `B` outside `1..512`, and the orbit cap
+   (`plan.c:120`, 256) is above the at most 127 free orbits of item 4.
+4. Low positions pair as `t <-> 3-r-t`, giving 2, 2, 1, 1 orbits per level
+   for `r = 0, 1, 2, 3`, that is `B mod 4 = 0, 3, 2, 1`. Level 0 loses the
+   class containing `t = 0` to `F`. Hence:
+   - `B mod 4 in {3, 0}`: one free orbit at level 0 (leading digit 5 or 7,
+     respectively 9 or F) and two at every level `1..depth_max-1`;
+   - `B mod 4 in {1, 2}`: no free orbit at level 0 (leading digit 1,
+     respectively 3, one viable digit) and one at every level `1..depth_max-1`.
+   In every family each level `d >= 1` has at least one free orbit.
+
+Consequence (the characterisation): an integer `N` with `2^(B-1) <= N < 2^B`
+is a palindrome in base 2 (`B` digits) and base 16 (`L` digits, since
+`2^(B-1) >= 16^(L-1)`) iff `N = F + sum_o b_o * M_o` over the free orbits
+`o` with mask `M_o` and `b_o in {0,1}`. Distinct `b` give distinct `N`
+(disjoint masks). Every orbit at level `d` contains a site of digit `d`, so
+the viable hex digits at level `d` (`plan.c:43-74`: digits whose bits are
+constant on each orbit they touch and agree with forced values) are in
+bijection with the `2^(f_d)` assignments of the `f_d` free orbits at level `d`.
+A digit is non-viable only if no bi-palindrome has it, so non-viable digits
+discard nothing.
+
+### The tree
+
+A node at depth `d` fixes `b_o` for every free orbit with level `< d`. Its
+child `c` additionally fixes the level-`d` orbits. Define
+
+- `lo_c = F + sum of the masks M_o with b_o = 1 fixed so far` (the code's `lo`
+  after `wide_or`, `search_step.h:218`),
+- `W_d = sum of the masks of free orbits with level > d` (`search_cpu.c:21-27`),
+- `S(c) = { lo_c + y : y a subset sum of those masks }`, the integers of the
+  subtree. `S(c)` lies in `[lo_c, lo_c + W_d]` and contains `hi_c = lo_c + W_d`.
+
+By Lemma A.4, `W_d >= 1` for every `d < depth_max - 1`; `W_(depth_max-1) = 0`
+(the children at depth `depth_max-1` are the leaves, each a single integer).
+
+### Lemma B (fixed low bits)
+
+Every `N` in `S(c)` satisfies `N = lo_c (mod 2^(4(d+1)))`: an orbit of level
+`> d` has no site in digits `0..d`, because a site in digit `j <= d` has level
+`<= d`. This holds also when `4(d+1) > B` (sites at and above `B` are 0 in
+both).
+
+### Lemma C (decimal prefix of a node interval, including powers of ten)
+
+Let `d < depth_max - 1`, `D = D(lo_c)`, `k = D(W_d) >= 1`,
+`q = floor(lo_c / 10^k)`, `rho = lo_c mod 10^k`, and define `p` as follows.
+
+- (i) `rho + W_d < 10^k`: every `n` in `[lo_c, hi_c]` has `floor(n/10^k) = q`,
+  hence `D` digits and the top `D-k` digits of `lo_c`. `p = D - k`.
+- (ii) `rho + W_d = 10^k`: as (i) for `n <= hi_c - 1`; `hi_c = (q+1) * 10^k`
+  ends in the digit 0 and so is not a decimal palindrome (a positive decimal
+  palindrome ends in its nonzero leading digit). `p = D - k` still holds for
+  every decimal palindrome in `S(c)`. (For these intervals the case cannot
+  even occur: `hi_c` is odd by Lemma A.3, `(q+1) * 10^k` is even.)
+- (iii) `rho + W_d > 10^k`: since `rho + W_d < 2 * 10^k`, every `n` has
+  `floor(n/10^k)` equal to `q` or `q+1`. Let `i` be the index (from the top)
+  of the lowest digit of `q` that is not 9. If it exists, `q + 1` has the same
+  length as `q` and agrees with it in digits `0..i-1`, so `p = i`. If every
+  digit of `q` is 9 (or `D = k`), the interval crosses `10^D`: `p = 0`.
+- (iv) `D < k`: `p = 0`. This case is unreachable: `F` holds bit `B-1` and
+  `W_d` does not, so `W_d <= 2^(B-1) - 1 < lo_c` and `k <= D`. The code
+  handles it anyway.
+
+Claim C (palindromes): if `p > 0`, every decimal palindrome `N` in `S(c)` has
+`D(N) = D` and `a_i(N) = a_i(lo_c)` for `i < p`.
+
+Claim C' (all integers): if `p > 0`, every integer `n` in
+`[lo_c, hi_c - 1]` has `D(n) = D` and `a_i(n) = a_i(lo_c)` for `i < p`, and
+so does `hi_c` itself outside case (ii). Proof: in cases (i) and (iii) the
+argument above is about all integers of `[lo_c, hi_c]`; in case (ii) it is
+about all integers of `[lo_c, hi_c - 1]`. Case (ii) cannot occur for these
+intervals in any event (`hi_c` is odd), so in fact the whole closed interval
+shares the prefix; C' is stated without relying on that.
+
+Claim C is what the prune rules need. Claim C' is what the code's reuse of a
+parent's prefix needs, because it applies the prefix to the child's `lo`,
+which is in general not a palindrome. A non-leaf child's `lo` is never the
+parent's `hi`: a non-leaf child `c` examined at depth `d` (so
+`d <= depth_max - 2` and `W_d >= 1`), whose parent's interval is
+`[lo_parent, hi_parent] = [lo_parent, lo_parent + W_(d-1)]`, has
+`hi_c = lo_c + W_d <= hi_parent` (the level-`d` bits `c` sets plus `W_d` are
+at most `W_(d-1)`), hence `lo_c <= hi_parent - W_d <= hi_parent - 1`.
+
+Code: `search_shared_prefix` (`search_step.h:133-167`) with
+`threshold = 10^k - W_d` (`search_cpu.c:89-100`) takes branch (iv) at line
+138-139, compares `rho` against the threshold chunk-wise from the top
+(lines 141-154; `rho > threshold` iff case (iii)), walks the nines at lines
+155-159 (straddle gives 0) and otherwise returns `D - k` (line 161), which
+covers cases (i) and (ii). Line 164 caps `p` at `D`. This is the condition
+the proof needs, not a weaker one.
+
+### Lemma D (reversed prefix)
+
+If `N` is a decimal palindrome with `D(N) >= p`, then
+`N = rev_p(N) (mod 10^p)`: digit `i` from the bottom equals digit `i` from the
+top. Combined with Claim C, every decimal palindrome `N` in `S(c)` satisfies
+`N = R (mod 10^p)` with `R = rev_p(lo_c)`, so `N = R (mod 2^p)` and
+`N = R (mod 5^K)` for every `K <= p`.
+
+### Rule 1: the 2-adic test
+
+**Claim.** Let `c` be a child at depth `d < depth_max - 1`, `p > 0` as in
+Lemma C, `m = min(p, 4(d+1))`. If `rev_p(lo_c) != lo_c (mod 2^m)`, no integer
+in `S(c)` is a palindrome in bases 2, 10 and 16.
+
+**Proof.** A decimal palindrome `N` in `S(c)` would satisfy `N = R (mod 2^m)`
+(Lemma D) and `N = lo_c (mod 2^m)` (Lemma B, `m <= 4(d+1)`), so
+`R = lo_c (mod 2^m)`. Contradiction.
+
+**Code.** `search_step.h:240-261`. `low_bits = 4(d+1)` capped at `4L`
+(241-242), `compared = min(p, low_bits)` (252), mismatch in the low
+`compared` bits prunes (255-259). `R` is accumulated as
+`sum a_i * (10^i mod 2^512)` with wraparound (170-183) and truncated to
+`word_bits = 64 * ceil(4L/64) >= 4L >= compared` (250,
+`search_cpu.c:70`), so its low `compared` bits are exact. Reuse of the
+parent's accumulator (246-249) adds the child's own digits `p'..p-1` to the
+parent's `rev_(p')(lo_parent)`. That equals `rev_p(lo_c)` iff
+`D(lo_c) = D(lo_parent)` and `a_i(lo_c) = a_i(lo_parent)` for `i < p'`. By
+Claim C' for the parent's interval this holds for every integer in
+`[lo_parent, hi_parent - 1]`, and `lo_c <= hi_parent - 1` (shown after
+Claim C'); `p' <= p` is checked at 246. The node's stored accumulator read by
+Rule 2 is built the same way, so the same argument covers it. Leaves never
+take this path (223-237).
+
+### Rule 2: the dual-lattice (5^K window) certificate
+
+Setting: a node at depth `d` with `1 <= d <= depth_max - 2`, prefix `p` and
+`R = rev_p(lo)` computed when the node was a child at depth `d-1` (so the
+interval is `[lo, lo + W_(d-1)]`), and a plan level for `d` with modulus
+`Q = 5^K` and windows `(lambda_j, negabs_j, span_j)`. For child `c` let `f_c`
+be the sum of the masks of the level-`d` orbits it sets, so
+`lo_c = lo + f_c`, and let `t_c = (R - lo - f_c) mod Q`.
+
+**Window property needed.** For every free orbit `o` with level `> d`, pick an
+integer `v_o = lambda * M_o (mod Q)`; let `neg = -sum_{v_o < 0} v_o` and
+`pos = sum_{v_o > 0} v_o`. The window is valid if `negabs = neg (mod Q)` and
+`span >= pos + neg`. (`span < Q` is needed only for the window to ever reject;
+with `span >= Q` the test below never fires.) Nothing is required of how
+`lambda` was found: LLL, FLINT and floating point only propose it.
+
+**Claim.** If `K <= p` and some valid window has
+`(lambda * t_c + negabs) mod Q > span`, no integer in `S(c)` is a palindrome in
+bases 2, 10 and 16.
+
+**Proof.** Let `N = lo_c + y` in `S(c)` be a decimal palindrome, `y` a subset
+sum `sum b_o M_o` over level `> d`. `N` lies in the node interval, so by
+Lemma D `N = R (mod 5^K)`, hence `y = t_c (mod Q)`. Then
+`lambda * t_c + negabs = sum b_o v_o + neg (mod Q)`, and
+`0 <= sum b_o v_o + neg <= pos + neg <= span`. If `span < Q` the residue
+equals that integer and is at most `span`; if `span >= Q` every residue is at
+most `span`. Either way the test cannot fire. Contradiction.
+
+**Code.** `search_node_begin` (`search_step.h:109-129`) and
+`search_dual_pass` (96-104), applied in `search_child` (213-217).
+
+- Skipped unless pruning is on, the length has a plan level at `d`, `d` is
+  not `depth_max - 1` (line 115) and `prefix >= K` (line 117). Level 0 can
+  never carry a plan level (`plan_load.c:149`, levels strictly above 0).
+- `lo` is the node's value and contains `F` for `d >= 1` (set by the depth-0
+  child, cleared only when that child is undone). For `d >= 1` the set mask
+  holds no forced bit (Lemma A.3), so `lo_c = lo + f_c` exactly, and
+  `dual_add[c] = f_c mod Q` (`search_cpu.c:51-63, 106-109`).
+- The target is `R mod 2^word_bits` reduced mod `Q` (lines 118-120). That
+  equals `R mod Q` only if `R < 2^word_bits`. Discharged: `W_(d-1) >= 1`
+  (Lemma A.4, level `d >= 1` has a free orbit), so `k >= 1`, `p <= D - 1`,
+  and `R < 10^p <= 10^(D-1) <= lo < 2^B <= 2^word_bits`.
+- `needed = (R - lo - f_c) mod Q` (122, 126); a window rejects when
+  `span < (lambda * needed + negabs) mod Q` (99-101). `lambda` is held in
+  Montgomery form and `montgomery_multiply(lambda*2^256, needed)` returns the
+  plain product (`montgomery.h:93-125`); `residue_from_wide` reduces a full
+  512-bit value (`montgomery.h:143-154`).
+- The plan used is the file's: the loader stores the file's `negabs` and
+  `span` only after recomputing both from the C orbit masks of level `> d`
+  and requiring equality and `span < Q` (`plan_load.c:80-109, 119-129`).
+
+**What `verify_plan.py` checks independently** (its own orbits from
+`orbits.py`, Python integers, no C code): header consistency
+(`bits`, `hex_length = ceil(B/4)`, `depth_max`); levels strictly increasing
+in `(0, depth_max)`; `2 <= K <= 109`; `undecided` equals the number of free
+orbits of level `> d`; per window `0 <= lambda < 5^K`, recomputed `span`
+equal to the file and `< 5^K`, recomputed `negabs` equal to the file,
+tightest first, at most 128 windows, at least one per level; nothing after
+`end`. Of these, soundness needs only "`negabs = neg (mod Q)` and
+`span >= pos + neg` over the masks of the free orbits of level `> d`", which
+the equality checks imply. Not checked there, and needed: `K <= p` at use
+(checked at run time, line 117), that the binary applies level `d` windows
+to the children of depth-`d` nodes (`plan_load.c:178`), and the binary's
+Montgomery arithmetic (see Gaps). `run_lengths.py run` now verifies each
+plan with `verify_plan.py` and records its hash before searching.
+
+### Rule 3: the mod 11 leaf sieve
+
+**Claim.** A leaf `N` with `D(N)` even and `N mod 11 != 0` is not a decimal
+palindrome.
+
+**Proof.** `10 = -1 (mod 11)`, so `N = sum_i e_i (-1)^i (mod 11)` with `e_i`
+the digit `i` places from the bottom. A palindrome has `e_i = e_(D-1-i)`; for
+even `D` the indices `i` and `D-1-i` have opposite parity and no index is its
+own mirror, so the terms cancel in pairs and `N = 0 (mod 11)`. Nothing is
+claimed for odd `D`.
+
+**Code.** `search_step.h:227` uses `digit_count`, the true digit count of the
+leaf's own decimal (222), not the digit count of `2^(B-1)` (the reference
+engine's choice, unsound where `[2^(B-1), 2^B)` contains a power of ten).
+`residue11 = (lo mod 11 + f_c mod 11) mod 11` is carried from
+`root_residue11 = root_lo mod 11` (`search_cpu.c:76, 105`), which equals the
+leaf's value mod 11 because the masks are disjoint and the value is
+`root_lo + sum f`.
+
+### Rule 4: the leaf palindrome check
+
+At depth `depth_max - 1` the child fixes every free orbit (`W = 0`), so the
+child is one integer `N`, a bi-palindrome by construction. It is discarded
+iff its decimal digits do not mirror (`search_step.h:194-197`), which is the
+definition. Correctness depends on the carried decimal equalling `N`: it
+starts at `decimal(root_lo)` and adds `decimal(f_c)` at each level with exact
+base-`10^9` carries (`decimal.h:44-60`); values below `2^512` need at most
+155 digits and 18 chunks hold 162.
+
+### Inventory: every discard path
+
+Established by reading every `return`, `continue` and `break` in
+`search_step.h`, `search_cpu.c`, `frontier.c` and `tripal_dual_cuda.cu`, and
+every early exit of `plan.c` and `plan_load.c`.
+
+| Where | What is discarded | Justification |
+|---|---|---|
+| `plan.c:43-74` non-viable digit | a hex digit no bi-palindrome has | Lemma A |
+| `plan.c:78, 109-112, 120` length plan build fails | the whole length (exit 2, no length line) | unreachable for `1 <= B <= 512`, Lemma A.3 |
+| `search_cpu.c:148-155` and every error return of `plan_load.c` | the whole length when a plan is missing, malformed or fails re-verification (exit 2, no length line) | no record; see the record row below |
+| `tripal_dual_cpu.c:105`, `tripal_dual_cuda.cu:386, 392` loop guard `status == 0` | later lengths of the run after a failure | not run, so no length line |
+| `search_cpu.c:233` | hits of an attempt whose cut overflowed | the next attempt clears counters and hits and re-searches the whole length from the root (193-197) |
+| `frontier.c:121` | (no discard) expansion stops early | the frontier is empty: every subtree was rejected above it |
+| `tripal_dual_cuda.cu:82` | (no discard) threads with `index >= item_count` | they have no item |
+| `run_lengths.py:197-205` | a hex length with a missing, unexpected or incomplete bit length, or a non-zero exit | no completion record is written, so whole-length drops above cannot become a bound |
+| test-only fault injection (`DUAL_AUDIT_FAULT` values 1-4: skip a child, drop or duplicate a frontier subtree, drop a resumed item) | deliberately wrong | compiled out unless `DUAL_AUDIT_FAULT != 0`, which only the separately named audit binaries set; certified binaries are built with `DUAL_AUDIT_FAULT == 0` |
+| `search_step.h:213-217` | child failing a dual window | Rule 2 |
+| `search_step.h:227-233` | leaf failing mod 11 or the palindrome check | Rules 3 and 4 |
+| `search_step.h:255-259` | child failing the 2-adic test | Rule 1 |
+| `search_step.h:115, 117` | (no discard) dual test skipped | skipping is always sound |
+| `search_step.h:138-139, 158-159` | (no discard) `p = 0`, no test | straddle and short cases |
+| `search_cpu.c:215-218`, `frontier.c:111`, `tripal_dual_cuda.cu:124` cut | (no discard) prefix reset to 0 | disables Rule 2 at the cut node and accumulator reuse below it |
+| `frontier.c:110` | non-`DESCEND` children above the frontier | only Rule 1 and 2 rejections: leaves are never expanded there (`frontier.c:90-91`) |
+| `search_cpu.c:237-240`, `tripal_dual_cuda.cu:240, 247` | whole length when the cut overflows or the frontier is too large | reported `complete=0`, no hits, no record |
+| `tripal_dual_cuda.cu:187-203` | a launch whose hit or resume buffer overflowed | discarded and re-run, never credited |
+
+No pruning decision uses floating point: `src/dual/`, `tripal_dual_cpu.c` and
+`tripal_dual_cuda.cu` contain no `float` or `double` type or math call, and
+every decision compares integers (`search_step.h:101, 148-153, 157, 227, 255`).
+
+### Lemma E (enumeration: every unpruned child examined exactly once)
+
+**Claim.** In a run whose length line says `complete=1` (for the GPU: every
+shard of a split, merged), every child of the root and every child of every
+child that returned `DESCEND` is examined by `search_child` exactly once.
+With Rules 1 to 4, every bi-palindrome of length `B` is therefore either
+reported as a hit or lies in a subtree that was soundly rejected.
+
+The proof is by the invariants below, each checked against the code.
+
+**E1. Undo.** `search_undo_child` (`search_step.h:201-204`) clears
+`set_mask[d][c]`. Its bits are the free orbits of level `d` with `b = 1`,
+which no other level sets and which were clear before the child was applied,
+plus at `d = 0` the orbit `F` (Lemma A.2, A.3). So the and-not restores the
+node's value exactly, except that at depth 0 it also clears `F`. That is
+harmless: every viable level-0 digit has bit 0 set and bit 0 lies in `F`, so
+every level-0 set mask contains `F` and the next child sets it again; nothing
+reads a depth-0 node's `lo` between children except `search_child`, which
+ORs first, and the dual test, which never runs at depth 0.
+
+**E2. CPU DFS** (`search_cpu.c:185-223`). Invariant at the loop head (199):
+`frames[0..depth]` are the nodes `V_0 = root, V_1, .., V_depth` with
+`V_(e+1)` the child `chosen[e]` of `V_e`; `lo` is the value of `V_depth`
+(modulo E1 at depth 0); for each `e`, the children of `V_e` with index below
+`frames[e].next_child` have been examined exactly once, and all their
+subtrees are finished except the subtree of `chosen[e]` for `e < depth`;
+children at or above `next_child` are untouched. It holds at entry
+(`next_child = 0` from `search_node_begin`, `search_step.h:112`). A step
+either pops (201-206, only when `next_child >= viable_count[depth]`, so
+`V_depth`'s subtree is finished; the undo restores `V_(depth-1)`'s value by
+E1), or examines child `next_child` and increments it first (207-208). A
+`DONE` or `HIT` child finishes immediately and leaves `lo` unchanged
+(`search_step.h:213-217` returns before the OR; 229 and 256 undo before
+returning). A `DESCEND` child is pushed with `next_child = 0` (213-219). Each
+step examines a new child or pops, and the tree is finite, so the loop ends
+with the root's frame exhausted: every child of every descended node was
+examined exactly once. The cut (215-218) changes only `prefix`. An attempt
+whose cut overflows is thrown away: the next attempt resets counters (193)
+and hits (233) and searches from the root again.
+
+**E3. Frontier** (`frontier.c:87-124`). By induction on the level: the
+frontier at depth `f+1` is, in order, the `DESCEND` children of the frontier
+at depth `f`, each examined once by the loop at 107-117 with its own copy of
+`lo` (108), so no undo is involved. `depth_limit <= depth_max - 1` (90-91)
+means the expanded children are never leaves, so no hit is skipped at 110.
+The cut reset at 111 is the one at `search_cpu.c:215-218`. So the examined
+children above the frontier plus the subtrees of the frontier items are
+exactly the CPU tree.
+
+**E4. Kernel and resume** (`tripal_dual_cuda.cu:75-133`). For a fresh item
+(`begun = 0`) the loop at 91-127 is the CPU loop of E2 with `base` in place
+of 0, so it examines the item's subtree exactly as E2 does. The budget test
+(99) runs at the loop head, where the E2 invariant holds and before
+`next_child` is incremented, so no child is half-examined. The remaining work
+of the thread is then exactly the union over `e = depth .. base` of "children
+of `V_e` from `next_child` on, with their subtrees" (the in-progress child
+`chosen[e]` of each lower frame is covered by the frame above it). Lines
+100-112 emit, for each such `e` with children left, one item holding the
+whole frame (`next_child`, `dual_ok`, `prefix`, `reversed`, `decimal`,
+`residue11`) and `lo` equal to `V_e`'s value, by undoing `chosen[e-1]`
+between emissions (111, E1). Because `begun = 1`, the resumed thread skips
+`search_node_begin` (89), keeps the saved `dual_ok`, and continues the E2
+loop from `next_child`; the decisions are those the original thread would
+have made. A resumed frame at the cut depth already holds `prefix = 0`.
+
+**E5. Launch accounting** (`tripal_dual_cuda.cu:169-218`). A launch is
+credited (counters, hits, resumed items appended to `pending`) only when
+neither the hit nor the resume count exceeded its buffer (187). Otherwise
+nothing from it is kept and the same items are run again: whole after the
+resume buffer grows (190-192, 201), or as two disjoint halves that partition
+the items (194-197), or alone after the hit buffer grows (199-201). Each
+item's computation depends only on the item, the plan and the tables, so a
+re-run repeats it. The driver loop (277-282) removes each batch from
+`pending` before running it, and stops only when `pending` is empty, so every
+frontier item and every resumed item is run to a credited launch exactly
+once.
+
+**E6. Shards** (`tripal_dual_cuda.cu:239-257`). The cut and the frontier are
+deterministic functions of the plan, the options and the binary. Shard `s`
+of `M` takes the frontier indices `i` with `i mod M = s` (253-255); these
+sets partition the indices, so if every shard computed the same frontier
+(Gap 3) the shards together run every frontier item exactly once. Only shard
+0 credits the counts above the frontier (251).
+
+**E7. Lengths.** Each run covers `B = 4(L-1)+1 .. 4L`, the four families
+(`tripal_dual_cpu.c:105`, `tripal_dual_cuda.cu:386`), and prints hits only
+for complete lengths (`search_cpu.c:239`, `tripal_dual_cuda.cu:396-397`).
+
+Together E2 (CPU) or E3 to E6 (GPU) prove the claim.
+
+**Conservation identity** (what Step 3 measures): with `X_d` the children
+examined at depth `d`, `P_d` those rejected, `S_d` those returning `DESCEND`
+and `H_d` the hits, the claim implies `X_0 = viable_count[0]`,
+`X_d = viable_count[d] * S_(d-1)` for `d >= 1`, and
+`X_d = P_d + S_d + H_d`, where `viable_count[d] = 2^(f_d)` (Lemma A) and the
+counts are summed over shards. A dropped subtree breaks the identity at the
+next depth; a drop exactly offset by a duplicate at the same depth would not,
+which is why the oracle also asks for an exact partition at small `B`.
+
+### Small integer checks run for this section
+
+A Python script with integers only, using `orbits.py` and its own DFS (no
+native code), checked: Lemma A (single-level free orbits, `F` at level 0,
+per-level counts, `2^(f_d)` viable digits, `W_d >= 1` for
+`d < depth_max - 1`) for every `B` in `1..512`; Lemma C on 200,000 random
+intervals, with every boundary-equality case ending in 0; the window lemma on
+3,000 random instances by exhaustive subset sums; mod 11 on every even-length
+palindrome up to 8 digits; and, for every `B` in `5..84`, a DFS applying
+Rule 1 as the code computes it plus the exact 5-adic residue rule (`K =
+min(p, 3)`, reachable set enumerated, which every valid window
+under-approximates), enumerating every pruned subtree (1,174 2-adic and 1,449
+5-adic prunes): no pruned subtree held a decimal palindrome and no node hit
+the Lemma C equality case. The hit-set comparison with brute force is
+vacuous for `B >= 5`, where no integer is a palindrome in all three bases;
+only `B = 1..4` exercise the hit path (hits 1, 3, 5, 7, 9, found), and there
+the tree has a single level, so nothing is pruned. The independent review
+(`.superpowers/sdd/2026-12-08-gpu-dual-lattice-search/task-10a-review.md`)
+adds denser predicates (weak palindromes of order `p`, residue matches) that
+make the pruned-subtree check bite, and simulations of the frontier, resume,
+cut and shard paths against the serial run.
+
+### Gaps and assumptions
+
+1. **Native arithmetic is tested, not proved.** Rule 2 in the binary relies
+   on `montgomery_multiply` and `residue_from_wide` returning exact residues
+   mod `5^K` for full 512-bit inputs, and Rules 1 to 4 on `wide.h` and
+   `decimal.h` (decimal conversion, `wide_to_decimal` for `D(W_d)`). The CIOS
+   bound holds (first operand below `2^256`, second below `Q`, result below
+   `2Q` before the final subtraction), and `tests/dual_core_test.c` compares
+   random products and 512-bit reductions at `K = 2, 13, 55, 109`, but
+   against a reference built from the same `wide.h`. Candidate search: the
+   Step 2 oracle recomputes every reported prune with Python integers; in
+   addition, a differential test of `residue_from_wide` against Python on
+   edge inputs (`2^512 - 1`, `k*Q`, `k*Q - 1`, high half all ones) for every
+   `K` in `2..109`.
+2. **C orbits are not compared mask by mask with `orbits.py`.** The binary's
+   `lo`, set masks and window masks come from `plan.c`. Agreement is implied
+   only indirectly (both verifiers reproduce the same `span` and `negabs`;
+   counts match the reference). These masks drive the enumeration itself
+   (`lo`, set masks, widths), not only the windows. Candidate search: dump
+   `plan.c`'s orbit masks, levels, viable digits and set masks for
+   `B = 1..512` and compare with `orbits.py` and Lemma A.
+3. **Shard records do not pin the frontier.** Completion records carry the
+   cut, binary hash, commit and plan hash (`completion_merge.py` requires
+   them equal across shards), but not `--frontier-depth`, the frontier size,
+   or the flags that change the tree above the frontier (`--no-prune`, and the
+   test-only `--weak` and `--offset`). A shard run by hand with a different
+   value of any of these would merge silently with a different partition.
+   `run_lengths.py` passes none of them, so its records are consistent. Candidate check: print
+   and record the frontier depth and subtree count per length, and require
+   equality in `completion_merge.py`.
+4. **Lemma C case (ii) and prefix reuse.** The code treats
+   `rho = 10^k - W_d` as "no carry", so its `p` can misdescribe exactly one
+   integer of the interval, `hi_c = (q+1) * 10^k`. The prefix is applied to
+   palindromes (Rules 1 and 2, safe because that value ends in 0) and to
+   non-palindromes (the child `lo` in accumulator reuse, safe because a
+   non-leaf child's `lo` is at most the parent's `hi - 1`, Claim C'). The case
+   cannot occur here because `hi_c` is odd. A change that applies the prefix
+   to other values, or makes `hi_c` even (as `--offset` can), must revisit
+   this.
+5. **Exhaustive confirmation stops at 84 bits.** The proofs cover all
+   lengths; the brute-force cross-check of pruned subtrees does not reach the
+   certified widths. Step 2 covers those by sampling.
+6. **Test-only modes are outside the proof.** `--weak` and `--offset` change
+   the predicates (and offset mode disables the mod 11 sieve), and the audit
+   binaries inject faults on purpose; nothing here covers them.
+7. **The CPU task counter can overflow, harmlessly.** `long tasks` in
+   `search_attempt` (`search_cpu.c:191`) is 32 bits on Windows. With cut `c`
+   at most `2 * 4^(c-1) = 2^(2c-1)` nodes reach the cut (level 0 has at most
+   2 children, other levels at most 4), so it cannot overflow for `c <= 15`;
+   the default cut is 12 (at most `2^23`). With `--cut 16` or more it could
+   pass `2^31 - 1`, which is undefined behaviour in C. Its only use is the
+   overflow flag that sets `complete` and triggers a retry; the attempt
+   searches the whole tree regardless, so no subtree depends on it. The GPU
+   path counts with `count_tasks`, which stops at `task_cap <= 2^30`
+   (`frontier.c:41`).
+
+### Oracle specification
+
+An independent checker needs only Python integers and this text. It has two
+parts: prune checks, which justify each reported discard, and coverage
+checks, which catch subtrees that were never examined (those produce no
+prune report, so prune checks alone cannot see them).
+
+Prune check inputs: `B`, the depth `d`, the low hex digits `h_0..h_d` the
+node fixes (the high digits must be their mirror, `h_(L-1-j) = h_j`; check
+it), and for Rule 2 the plan level for `d`.
+
+1. Build the orbits of `B` from the definitions (union of `H` and `M`), the
+   forced orbits (padding to 0, `B-1` to 1) and the free orbits with masks
+   `M_o` and levels. Reject the node as malformed unless every bit of the
+   fixed digits is constant on each orbit and matches forced values.
+2. `lo(e)` for depth `e`: the integer whose hex digits `j` and `L-1-j` are
+   `h_j` for `j < e` and 0 elsewhere, OR the mask of `F`.
+   `W(e) = sum of M_o over free orbits with level > e`.
+3. `prefix(x, w)` for an interval `[x, x+w]`: let `y = x + w`, and if
+   `y mod 10 == 0` let `y = y - 1`; if `D(x) != D(y)` return 0, else the
+   length `P` of the common leading digit string of `x` and `y`.
+   `R(x, p) = sum_{i<p} a_i(x) * 10^i`.
+
+   Lemma F (the oracle's prefix). (a) Every decimal palindrome in
+   `[x, x+w]` has `D(x)` digits and the first `P` digits of `x`: a positive
+   palindrome does not end in 0, so it lies in `[x, y]`, and every integer
+   between two integers of equal length that share `P` leading digits shares
+   them (it lies between them, so its quotient by `10^(D-P)` does too).
+   (b) `P >= p`, the code's value from Lemma C, for the code's intervals: by
+   Claim C', `y` shares the code's `p` digits and the length of `x`: either
+   `y = hi - 1`, or `y = hi` with `hi mod 10 != 0`, which rules out
+   case (ii). (c) Hence every prune the code
+   makes by Rule 1 passes item 4 below, because
+   `R(x, P) = R(x, p) (mod 10^p)` keeps the mismatch in the low
+   `min(p, 4(d+1))` bits; likewise for Rule 2, since `K <= p <= P`.
+   What the oracle confirms is that each prune is justified; it does not
+   confirm that the code computed `p` as Lemma C says. To check that as well,
+   recompute `p` by the case analysis of Lemma C and compare it with the
+   prefix the binary reports, where it reports one.
+4. **Rule 1 prune of child at depth `d`** (`d < depth_max - 1`): with
+   `x = lo(d+1)`, `P = prefix(x, W(d))`, `m = min(P, 4(d+1))`, the prune is
+   justified iff `P > 0` and `(R(x, P) - x) mod 2^m != 0`.
+5. **Rule 2 prune of child at depth `d`** (`1 <= d <= depth_max - 2`): with
+   node value `z = lo(d)`, `P = prefix(z, W(d-1))`, child value `x = lo(d+1)`,
+   plan `K`, `Q = 5^K`: require `K <= P`. For each window recompute
+   `v_o = lambda * M_o mod Q`, centred (subtract `Q` when `2 v_o > Q`), over
+   the free orbits of level `> d`; `neg = -sum of the negative v_o`,
+   `pos = sum of the positive v_o`; require `negabs == neg mod Q` and
+   `span >= pos + neg`. Let `t = (R(z, K) - x) mod Q`. The prune is justified
+   iff some such window has `(lambda * t + negabs) mod Q > span`. Optionally,
+   when at most about 20 orbits remain, confirm directly that no subset sum
+   `y` has `y = t (mod Q)`.
+6. **Leaf prune** (`d = depth_max - 1`): `N = lo(depth_max)`; justified iff
+   the decimal string of `N` is not its own reverse (the mod 11 rule is a
+   special case).
+7. Any reported prune that fails its predicate is a soundness failure. At
+   small `B`, also enumerate `S` of every pruned child and require that it
+   holds no decimal palindrome (and, to make the test bite where none exist,
+   no integer whose top `p` digits mirror its bottom `p` digits).
+
+Coverage checks:
+
+8. **Exact partition (small `B`).** From a dump of every examined child
+   (depth, child value, outcome), require: the examined children at depth 0
+   are exactly the `viable_count[0]` level-0 assignments, each once; for
+   every `DESCEND` child at depth `d`, its `viable_count[d+1]` children
+   appear at depth `d+1` exactly once each, and no other child appears there;
+   and the leaves examined plus the sets `S` of the pruned children
+   partition `{ F + sum b_o M_o }` (all `2^(free orbits)` bi-palindromes),
+   each exactly once. Run it on the CPU and the GPU, sharded and unsharded,
+   with small node budgets and buffers so that resume and re-run paths fire.
+9. **Conservation (any `B`).** From per-depth counts, summed over shards
+   with Python integers, require the identity of Lemma E
+   (`X_0 = viable_count[0]`, `X_d = viable_count[d] * S_(d-1)`,
+   `X_d = P_d + S_d + H_d`), with `viable_count[d] = 2^(f_d)` computed by the
+   oracle from the orbits, and require that the frontier size and frontier
+   depth agree across shards and that the shards' item counts sum to the
+   frontier size.
+
 ## Remaining limits
 
 - **No positive control.** No non-trivial hit exists to plant, so the full
