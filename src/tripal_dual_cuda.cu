@@ -13,7 +13,9 @@
  *        [--no-mod11] [--diagnostics] [--depth-stats] [--dump-nodes]
  *
  *   --plan-dir, --cut, --task-cap, --weak, --offset, --no-prune, --no-mod11, --diagnostics, --depth-stats,
- *   --dump-nodes: as tripal_dual_cpu (the audit records of a sharded run cover the shard, as its counts do)
+ *   --dump-nodes, --build-identity: as tripal_dual_cpu (the audit records of a sharded run cover the shard, as
+ *   its counts do; with --depth-stats each length also prints `audit_frontier B= depth= total=`, the frontier
+ *   every shard of a split must share, total counted before the shard filter)
  *   --device N           CUDA device (default 0)
  *   --shard K/M          search only the frontier subtrees whose index is K mod M; shard 0 also counts the nodes
  *                        the host examined above the frontier, so the M shards sum to the whole length
@@ -65,6 +67,7 @@ typedef struct {
     search_counters counters;
     int complete, cut_used, frontier_depth;
     size_t frontier_items;              /* frontier subtrees in this shard */
+    size_t frontier_total;              /* frontier subtrees of the whole length, before the shard filter */
     long overflow_reruns;               /* launches discarded because a buffer overflowed */
     long launches;
     char **hits;                        /* ascending */
@@ -280,6 +283,7 @@ int dual_cuda_search_length_audited(const length_plan *plan, const search_tables
         return 1;
     }
     result->frontier_depth = front.depth;
+    result->frontier_total = front.count;
     if (options->shard_index == 0) result->counters = above;
     std::vector<frontier_item> pending;
     for (size_t index = (size_t)options->shard_index; index < front.count; index += (size_t)options->shard_count) {
@@ -290,6 +294,8 @@ int dual_cuda_search_length_audited(const length_plan *plan, const search_tables
     if (pending.size() > 1) pending.erase(pending.begin() + (std::ptrdiff_t)(pending.size() / 2));  /* TEST ONLY */
 #elif DUAL_AUDIT_FAULT == 2
     if (!pending.empty()) pending.push_back(pending[pending.size() / 2]);                         /* TEST ONLY */
+#elif DUAL_AUDIT_FAULT == 5
+    if (pending.size() > 1) pending[0] = pending[1];   /* TEST ONLY: one subtree lost, another run twice */
 #endif
     result->frontier_items = pending.size();
 
@@ -391,6 +397,11 @@ int main(int argc, char **argv)
     search_options search = {1, 1, 0, 0, {{0}}};
     dual_cuda_options options = {SEARCH_DEFAULT_CUT, SEARCH_DEFAULT_TASK_CAP, -1, 0, 1,
                                  DUAL_CUDA_DEFAULT_BUFFER_CAPACITY, DUAL_CUDA_DEFAULT_NODE_BUDGET};
+    search_audit_announce_fault();
+    if (argc == 2 && !strcmp(argv[1], "--build-identity")) {
+        search_audit_print_build(stdout);
+        return 0;
+    }
     if (argc < 3 || parse_count(argv[1], 1, DUAL_MAX_BITS / 4, &hex_from)
         || parse_count(argv[2], hex_from, DUAL_MAX_BITS / 4, &hex_to)) return usage();
     for (int index = 3; index < argc; index++) {
@@ -427,6 +438,7 @@ int main(int argc, char **argv)
         } else return usage();
     }
     search.weak = (int)weak;
+    if (depth_stats_enabled) search_audit_print_build(stdout);
     CUDA_CHECK(cudaSetDevice((int)device));
     length_plan *plan = (length_plan *)malloc(sizeof *plan);
     search_tables *tables = (search_tables *)malloc(sizeof *tables);
@@ -467,7 +479,10 @@ int main(int argc, char **argv)
             printf("frontier B=%d depth=%d subtrees=%zu launches=%ld overflow_reruns=%ld\n", bits,
                    result.frontier_depth, result.frontier_items, result.launches, result.overflow_reruns);
         }
-        if (audit) search_audit_print(stdout, plan, result.cut_used, &audit->host.stats);
+        if (audit) {
+            search_audit_print(stdout, plan, result.cut_used, &audit->host.stats);
+            printf("audit_frontier B=%d depth=%d total=%zu\n", bits, result.frontier_depth, result.frontier_total);
+        }
         delete audit;
         fflush(stdout);
         if (!result.complete) status = 2;

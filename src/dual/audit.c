@@ -47,6 +47,19 @@ void search_audit_print(FILE *out, const length_plan *plan, int cut_used, const 
     }
 }
 
+void search_audit_print_build(FILE *out)
+{
+    fprintf(out, "build source=%s fault=%d\n", DUAL_SOURCE_IDENTITY_TEXT, DUAL_AUDIT_FAULT);
+}
+
+void search_audit_announce_fault(void)
+{
+    if (DUAL_AUDIT_FAULT == 0) return;
+    printf("fault_build fault=%d TEST ONLY: this binary injects an enumeration fault\n", DUAL_AUDIT_FAULT);
+    fprintf(stderr, "fault_build fault=%d TEST ONLY: this binary injects an enumeration fault\n", DUAL_AUDIT_FAULT);
+    fflush(stdout);
+}
+
 void depth_stats_merge(depth_stats *into, const depth_stats *part)
 {
     for (int depth = 0; depth < DEPTH_STATS_LEVELS; depth++) depth_record_merge(&into->depth[depth], &part->depth[depth]);

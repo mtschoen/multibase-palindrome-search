@@ -62,6 +62,7 @@ class LengthAudit:
     records: dict = dataclasses.field(default_factory=dict)        # depth -> DepthRecord
     nodes: list = dataclasses.field(default_factory=list)          # (depth, lo, outcome name)
     counts: dict = None                                            # nodes, prunes, leaves, hits, complete, shard
+    frontier: tuple = None                                         # GPU: (frontier depth, subtrees before sharding)
 
 
 def _fields(line):
@@ -78,7 +79,7 @@ def parse_output(text):
 
     for line in text.splitlines():
         kind = line.split(' ', 1)[0]
-        if kind not in ('length', 'audit', 'depth', 'node', 'attempt'):
+        if kind not in ('length', 'audit', 'audit_frontier', 'depth', 'node', 'attempt'):
             continue
         try:
             values = _fields(line)
@@ -87,6 +88,8 @@ def parse_output(text):
                 audit.nodes = []            # only the final attempt's nodes belong to the result
             elif kind == 'node':
                 audit.nodes.append((int(values['d']), int(values['lo'], 16), NODE_OUTCOMES[values['outcome']]))
+            elif kind == 'audit_frontier':
+                audit.frontier = (int(values['depth']), int(values['total']))
             elif kind == 'audit':
                 audit.depth_max, audit.cut = int(values['depth_max']), int(values['cut'])
             elif kind == 'depth':
@@ -223,6 +226,9 @@ def exhaustive_failures(tree, audit):
             if depth == tree.depth_max and outcome == 'leaf_reject' and is_decimal_palindrome(lo):
                 failures.append('%s: rejected leaf %d is a decimal palindrome' % (name, lo))
         parents = [lo for lo, outcome in visited if outcome == 'descended']
+    accepted = sorted(lo for depth, lo, outcome in audit.nodes if outcome == 'accept')
+    if audit.counts is not None and sorted(audit.counts['hits']) != accepted:
+        failures.append('%s: listed hits %s are not the accepted leaves %s' % (name, sorted(audit.counts['hits']), accepted))
     return failures
 
 
@@ -235,10 +241,46 @@ def record_differences(label, reference, candidate, depths=None):
         if left != right:
             failures.append('%s B=%d d=%d: %s != %s' % (label, reference.bit_length, depth, left, right))
     if depths is None and reference.counts and candidate.counts:
-        for key in ('nodes', 'prunes', 'leaves', 'hits'):
-            if reference.counts[key] != candidate.counts[key]:
-                failures.append('%s B=%d: %s %s != %s' % (label, reference.bit_length, key, reference.counts[key],
-                                                          candidate.counts[key]))
+        failures += length_line_differences(label, reference, candidate)
+    return failures
+
+
+def length_line_differences(label, reference, candidate):
+    """Failures where two runs of one bit length disagree on the length line: nodes, prunes, leaves, the hit values
+    (in any order: the CPU lists them in search order, the GPU ascending) and completion."""
+    if reference.counts is None or candidate.counts is None:
+        return ['%s B=%d: no length line to compare' % (label, reference.bit_length)]
+    failures = []
+    for key in ('nodes', 'prunes', 'leaves', 'hits', 'complete'):
+        left, right = reference.counts[key], candidate.counts[key]
+        if key == 'hits':
+            left, right = sorted(left), sorted(right)
+        if left != right:
+            failures.append('%s B=%d: %s %s != %s' % (label, reference.bit_length, key, left, right))
+    return failures
+
+
+def shard_group_failures(label, parts):
+    """A shard group partitions one frontier only when every shard index 0..M-1 of one M ran exactly once per bit
+    length and every shard built the same frontier (depth and subtree count before the shard filter)."""
+    failures, by_length = [], {}
+    for part in parts:
+        by_length.setdefault(part.bit_length, []).append(part)
+    for bits, members in sorted(by_length.items()):
+        where = '%s B=%d' % (label, bits)
+        shards = [member.counts.get('shard') if member.counts else None for member in members]
+        try:
+            pairs = [tuple(int(value) for value in shard.split('/')) for shard in shards]
+        except (AttributeError, ValueError):
+            failures.append('%s: shard labels %s' % (where, shards))
+            continue
+        counts = {count for _, count in pairs}
+        indices = sorted(index for index, _ in pairs)
+        if len(counts) != 1 or indices != list(range(next(iter(counts)))):
+            failures.append('%s: shards %s do not cover 0..M-1 exactly once' % (where, sorted(shards)))
+        frontiers = {member.frontier for member in members}
+        if None in frontiers or len(frontiers) != 1:
+            failures.append('%s: shards built different frontiers %s' % (where, [member.frontier for member in members]))
     return failures
 
 

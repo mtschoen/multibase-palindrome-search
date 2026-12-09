@@ -10,11 +10,20 @@ enumeration_checks against the independent tree of enumeration_tree.
 Usage:
   python -B -m experiments.dual_lattice.enumeration_audit run --hex H [--engine cpu] [--engine gpu]
       [--plan-dir DIR] [--matrix base|full] [--shards 2,3,7] [--dump-nodes] [--timeout S] [--record PATH]
+      [--production-cpu PATH] [--production-gpu PATH] [--negative-control]
+
+Before anything runs, each audit binary must report (--build-identity) the source identity of the working tree
+(source_identity.py) and no fault injection; otherwise the command refuses with exit 2 and writes no record.
+--negative-control inverts the fault rule: the binaries must be fault builds, and the outcome is
+negative_control_detected (exit 0) or negative_control_missed (exit 1). Every audit also runs each engine once
+without audit flags (the production kernel and loop) and, when given, the production binaries; their length lines
+(nodes, prunes, leaves, hits, completion) must equal the reference run's.
 
 The plans are verified (plan_audit) and the searches read a private copy of the verified bytes. One JSONL record
-per invocation goes to bin/dual_lattice/audit/enumeration_audits.jsonl naming the binary hashes, the verified plan
-hashes, every configuration with its GPU launch and overflow re-run counts, and the outcome. Raw output stays
-under bin/dual_lattice/audit/raw. Exit status 0 when every check passed, 1 otherwise.
+per invocation goes to bin/dual_lattice/audit/enumeration_audits.jsonl naming the binary hashes and build
+identities, the verified plan hashes, every configuration with its frontier and GPU launch and overflow re-run
+counts, and the outcome. Raw output stays under bin/dual_lattice/audit/raw. Exit status 0 when every check passed,
+1 otherwise, 2 when the audit was refused.
 """
 
 import argparse
@@ -26,7 +35,7 @@ import sys
 import time
 
 from experiments.dual_lattice import enumeration_checks as checks
-from experiments.dual_lattice import plan_audit
+from experiments.dual_lattice import plan_audit, source_identity
 from experiments.dual_lattice.enumeration_tree import build_tree
 from experiments.dual_lattice.run_lengths import bit_lengths_of, git_identity, relative_to_repository, sha256_of
 
@@ -63,15 +72,18 @@ class Configuration:
     kind: str = 'same_tree'         # reference, same_tree, cut, shard
     shard: tuple = None             # (index, count)
     group: str = None               # shard runs of one group are combined
+    plain: bool = False             # run without audit flags: only the length lines are compared
 
 
-def configurations(engines, matrix, shard_counts):
+def configurations(engines, matrix, shard_counts, production_engines=()):
     """The runs of one audit. The first is the reference every other whole run is compared with."""
     result = []
     if 'cpu' in engines:
         result.append(Configuration('cpu', 'cpu', [], 'reference'))
     if 'gpu' in engines:
         result.append(Configuration('gpu', 'gpu', [], 'reference' if not result else 'same_tree'))
+    result += [Configuration(engine + '_plain', engine, [], 'plain', plain=True) for engine in engines]
+    result += [Configuration(engine, engine, [], 'plain', plain=True) for engine in production_engines]
     if matrix == 'full':
         if 'gpu' in engines:
             result += [Configuration('gpu_' + name, 'gpu', arguments) for name, arguments in GPU_SAME_TREE.items()]
@@ -100,10 +112,15 @@ def parse_diagnostics(text):
     return result
 
 
+def is_gpu(engine):
+    return engine in ('gpu', 'production_gpu')
+
+
 def run_configuration(configuration, binaries, hex_length, plan_directory, dump_nodes, timeout, raw_directory):
+    audit_flags = [] if configuration.plain else ['--dump-nodes' if dump_nodes else '--depth-stats']
     command = [str(binaries[configuration.engine]), str(hex_length), str(hex_length), '--plan-dir', str(plan_directory),
-               '--dump-nodes' if dump_nodes else '--depth-stats', *configuration.arguments]
-    if configuration.engine == 'gpu':
+               *audit_flags, *configuration.arguments]
+    if is_gpu(configuration.engine):
         command.append('--diagnostics')
     raw_path = raw_directory / ('hex%d_%s.out' % (hex_length, configuration.name))
     raw_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,9 +137,11 @@ def run_configuration(configuration, binaries, hex_length, plan_directory, dump_
     summary = {'name': configuration.name, 'engine': configuration.engine, 'arguments': configuration.arguments,
                'kind': configuration.kind, 'seconds': round(seconds, 3),
                'raw_output': relative_to_repository(raw_path)}
-    if configuration.engine == 'gpu':
+    audits = checks.parse_output(text)
+    if is_gpu(configuration.engine):
         summary['diagnostics'] = {str(bits): value for bits, value in parse_diagnostics(text).items()}
-    return checks.parse_output(text), summary
+        summary['frontier'] = {str(bits): list(audit.frontier) for bits, audit in audits.items() if audit.frontier}
+    return audits, summary
 
 
 def check_lengths(expected_bits, audits, label):
@@ -135,24 +154,35 @@ def check_lengths(expected_bits, audits, label):
 
 
 def audit_hex_length(hex_length, binaries, plan_directory, engines, matrix='base', shard_counts=DEFAULT_SHARDS,
-                     dump_nodes=False, timeout=None, raw_directory=RAW_DIRECTORY):
+                     dump_nodes=False, timeout=None, raw_directory=RAW_DIRECTORY, run=run_configuration):
     """Runs every configuration and checks it. Returns (failures, configuration summaries, check tally)."""
     expected_bits = bit_lengths_of(hex_length)
     trees = {bits: build_tree(bits) for bits in expected_bits}
-    failures, summaries, tally = [], [], {'conservation': 0, 'exhaustive': 0, 'comparisons': 0}
+    failures, summaries = [], []
+    tally = {'conservation': 0, 'exhaustive': 0, 'comparisons': 0, 'length_lines': 0}
     reference, groups, broken_groups = None, {}, set()
-    for configuration in configurations(engines, matrix, shard_counts):
+    production_engines = [engine for engine in ('production_cpu', 'production_gpu') if engine in binaries]
+    for configuration in configurations(engines, matrix, shard_counts, production_engines):
         try:
-            audits, summary = run_configuration(configuration, binaries, hex_length, plan_directory, dump_nodes,
-                                                timeout, raw_directory)
+            audits, summary = run(configuration, binaries, hex_length, plan_directory, dump_nodes, timeout,
+                                  raw_directory)
         except (AuditRunError, checks.AuditFormatError) as error:
             failures.append(str(error))
-            broken_groups.add(configuration.group)
+            if configuration.group:
+                broken_groups.add(configuration.group)
             continue
         summaries.append(summary)
         if configuration.kind == 'shard':
             groups.setdefault(configuration.group, []).extend(audits.values())
             failures += check_lengths(expected_bits, audits, configuration.name)
+            continue
+        if configuration.plain:
+            failures += check_lengths(expected_bits, audits, configuration.name)
+            for bits in expected_bits:
+                if reference is not None and bits in reference and bits in audits:
+                    failures += checks.length_line_differences('%s vs reference' % configuration.name,
+                                                               reference[bits], audits[bits])
+                    tally['length_lines'] += 1
             continue
         failures += whole_run_failures(configuration.name, trees, audits, dump_nodes, tally)
         if configuration.kind == 'reference':
@@ -162,6 +192,10 @@ def audit_hex_length(hex_length, binaries, plan_directory, engines, matrix='base
     for group, parts in groups.items():
         if group in broken_groups:
             failures.append('%s: not combined, a shard did not run to completion' % group)
+            continue
+        group_failures = checks.shard_group_failures(group, parts)
+        if group_failures:
+            failures += group_failures + ['%s: not combined, the shards do not partition one frontier' % group]
             continue
         combined = checks.combine_shards(parts)
         failures += whole_run_failures(group, trees, combined, dump_nodes, tally)
@@ -198,13 +232,65 @@ def compare_with_reference(configuration, reference, audits, trees, tally):
     return failures
 
 
+def parse_build_identity(text):
+    """(source identity, fault number) from a binary's `build source=<hex> fault=<n>` line."""
+    for line in text.splitlines():
+        if line.startswith('build '):
+            values = dict(field.split('=', 1) for field in line.split()[1:] if '=' in field)
+            if 'source' in values and 'fault' in values:
+                return values['source'], int(values['fault'])
+    raise AuditRunError('no build identity line in %r' % text[:200])
+
+
+def query_build_identity(binary, timeout=60):
+    completed = subprocess.run([str(binary), '--build-identity'], capture_output=True, text=True, timeout=timeout)
+    if completed.returncode != 0:
+        raise AuditRunError('%s --build-identity exited %d (a build without the flag predates the source stamp)'
+                            % (binary, completed.returncode))
+    return parse_build_identity(completed.stdout)
+
+
+def build_identity_failures(engine, identity, expected, negative_control):
+    """Reasons to refuse an audit binary: built from other sources (or unstamped), or a fault build where none was
+    asked for, or a clean build where a negative control was asked for."""
+    source, fault = identity
+    failures = []
+    if source != expected:
+        failures.append('%s binary is stale or unstamped: built from sources %s, the working tree is %s; rebuild it '
+                        'with the audit target' % (engine, source, expected))
+    if fault and not negative_control:
+        failures.append('%s binary is a fault build (DUAL_AUDIT_FAULT=%d, TEST ONLY); it can only run with '
+                        '--negative-control' % (engine, fault))
+    if negative_control and not fault:
+        failures.append('%s binary is not a fault build, but --negative-control was given' % engine)
+    return failures
+
+
 def command_run(arguments):
     engines = arguments.engine or ['cpu', 'gpu']
     binaries = {'cpu': pathlib.Path(arguments.cpu_binary), 'gpu': pathlib.Path(arguments.gpu_binary)}
-    for engine in engines:
+    for name, path in (('production_cpu', arguments.production_cpu), ('production_gpu', arguments.production_gpu)):
+        if path:
+            binaries[name] = pathlib.Path(path)
+    used = engines + [name for name in binaries if name.startswith('production_')]
+    for engine in used:
         if not binaries[engine].exists():
             print('missing %s binary %s (build it with the audit target)' % (engine, binaries[engine]))
             return 2
+    identities, refusals = {}, []
+    for engine in engines:
+        try:
+            identity = query_build_identity(binaries[engine])
+        except (AuditRunError, OSError, subprocess.TimeoutExpired) as error:
+            refusals.append(str(error))
+            continue
+        expected = source_identity.source_identity(engine)
+        identities[engine] = {'source': identity[0], 'fault': identity[1], 'working_tree_source': expected}
+        refusals += build_identity_failures(engine, identity, expected, arguments.negative_control)
+    if refusals:
+        for refusal in refusals:
+            print('REFUSED ' + refusal)
+        return 2
     shard_counts = tuple(int(part) for part in arguments.shards.split(',') if part) if arguments.shards else ()
     expected_bits = bit_lengths_of(arguments.hex)
     plan_directory = pathlib.Path(arguments.plan_dir)
@@ -214,25 +300,29 @@ def command_run(arguments):
                   'git_commit': git_commit, 'matrix': arguments.matrix, 'dump_nodes': arguments.dump_nodes,
                   'shard_counts': list(shard_counts),
                   'binaries': {engine: {'path': relative_to_repository(binaries[engine]),
-                                        'sha256': sha256_of(binaries[engine])} for engine in engines},
+                                        'sha256': sha256_of(binaries[engine])} for engine in used},
+                  'build_identity': identities, 'negative_control': arguments.negative_control,
                   'plan_source': relative_to_repository(plan_directory),
                   **plan_audit.verification_fields(verified, git_commit)}
         failures, summaries, tally = audit_hex_length(arguments.hex, binaries, private_directory, engines,
                                                       arguments.matrix, shard_counts, arguments.dump_nodes,
                                                       arguments.timeout, pathlib.Path(arguments.raw_dir))
         plan_audit.confirm_unchanged(private_directory, verified)
-    record.update({'configurations': summaries, 'checks': tally, 'failures': failures,
-                   'outcome': 'fail' if failures else 'pass'})
+    if arguments.negative_control:
+        outcome = 'negative_control_detected' if failures else 'negative_control_missed'
+    else:
+        outcome = 'fail' if failures else 'pass'
+    record.update({'configurations': summaries, 'checks': tally, 'failures': failures, 'outcome': outcome})
     record_path = pathlib.Path(arguments.record)
     record_path.parent.mkdir(parents=True, exist_ok=True)
     with open(record_path, 'a', encoding='utf-8') as record_file:
         record_file.write(json.dumps(record) + '\n')
     for failure in failures:
         print('FAIL ' + failure)
-    print('hex %d: %s; %d configurations, %d conservation checks, %d exhaustive checks, %d comparisons'
-          % (arguments.hex, record['outcome'], len(summaries), tally['conservation'], tally['exhaustive'],
-             tally['comparisons']))
-    return 1 if failures else 0
+    print('hex %d: %s; %d configurations, %d conservation checks, %d exhaustive checks, %d comparisons, '
+          '%d length-line comparisons' % (arguments.hex, outcome, len(summaries), tally['conservation'],
+                                          tally['exhaustive'], tally['comparisons'], tally['length_lines']))
+    return 0 if outcome in ('pass', 'negative_control_detected') else 1
 
 
 def build_parser():
@@ -249,6 +339,10 @@ def build_parser():
     run.add_argument('--timeout', type=float, default=None, help='per process, seconds')
     run.add_argument('--cpu-binary', default=str(CPU_BINARY))
     run.add_argument('--gpu-binary', default=str(GPU_BINARY))
+    run.add_argument('--production-cpu', help='also compare the length lines of this CPU binary (no audit flags)')
+    run.add_argument('--production-gpu', help='also compare the length lines of this GPU binary (no audit flags)')
+    run.add_argument('--negative-control', action='store_true',
+                     help='the binaries are TEST ONLY fault builds; the audit must report a failure')
     run.add_argument('--record', default=str(RECORD_PATH))
     run.add_argument('--raw-dir', default=str(RAW_DIRECTORY))
     return parser

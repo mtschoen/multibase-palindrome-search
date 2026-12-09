@@ -163,16 +163,31 @@ replay the native prune decisions over the Python tree node by node.
 
 Build the audit binaries only (nothing else is touched): `sh build.sh audit` and `.\build_cuda.bat audit` write
 `bin/dual_lattice/audit/tripal_dual_{cpu,cuda}_audit` and the TEST ONLY fault-injection builds (`DUAL_AUDIT_FAULT`
-1 to 4: drop or duplicate a frontier subtree, drop a resumed item, skip a CPU child) that the native tests require
-the audit to catch. Run an audit:
+1 to 5: drop or duplicate a frontier subtree, drop a resumed item, skip a CPU child, replace one frontier subtree
+with a copy of another so that every count still balances) that the native tests require the audit to catch. A fault
+build prints `fault_build fault=<n>` on every run. Each audit build is stamped with `source_identity.py`'s SHA-256
+over the exact files it compiles (every `src/dual` header included); `<binary> --build-identity` prints
+`build source=<hex> fault=<n>`. Run an audit:
 `python -B -m experiments.dual_lattice.enumeration_audit run --hex H --plan-dir D [--engine cpu] [--engine gpu]
-[--matrix base|full] [--shards 2,3,7] [--dump-nodes] [--timeout S]`. It verifies the plans, runs every configuration
-(base: CPU, GPU and each shard count; full adds tiny-buffer resume and overflow runs, other frontier depths, cuts 0
-and 4), and appends one record (binary and verified plan hashes, configurations with GPU launch and overflow re-run
-counts, failures, outcome) to `bin/dual_lattice/audit/enumeration_audits.jsonl`. Tests:
-`python -B -m unittest experiments.dual_lattice.test_enumeration_audit` (engine-free) and
-`experiments.dual_lattice.test_enumeration_audit_native` (builds only the CPU audit binaries; GPU parts need the
-`audit` build).
+[--matrix base|full] [--shards 2,3,7] [--dump-nodes] [--timeout S] [--production-cpu P] [--production-gpu P]
+[--negative-control]`. It refuses (exit 2, no record) a binary whose stamp is not the working tree's identity, and a
+fault build unless `--negative-control` is given (then the audit must fail: outcome `negative_control_detected`). It
+verifies the plans and runs every configuration (base: CPU, GPU, each shard count, and each engine once without audit
+flags, whose length lines must equal the reference's; full adds tiny-buffer resume and overflow runs, other frontier
+depths, cuts 0 and 4). `--production-*` runs those binaries without audit flags and compares their length lines too.
+Shards of a group are combined only when they cover `0..M-1` once and report the same frontier (`audit_frontier`
+depth and subtree count before the shard filter). One record (binary hashes and build identities, verified plan
+hashes, configurations with frontier, GPU launch and overflow re-run counts, failures, outcome) is appended to
+`bin/dual_lattice/audit/enumeration_audits.jsonl`. Tests: `python -B -m unittest
+experiments.dual_lattice.test_enumeration_audit experiments.dual_lattice.test_enumeration_audit_command` (engine-free)
+and `experiments.dual_lattice.test_enumeration_audit_native` (builds only the CPU audit binaries; the GPU part fails
+on a stale `audit` build and skips when it is absent).
+
+Limits: the audit replays the binary's own prune decisions (their soundness is the prune oracle's job), and a pruned
+child's recorded identity is rebuilt from its parent's `lo` and the plan's set mask for that child
+(`depth_stats_child_lo`), not taken from what `search_child` evaluated, so a `search_child` that tested a different
+child than the one it was asked for would be recorded under the intended identity. Above the `--dump-nodes` lengths it
+checks counts and fingerprints, not node lists.
 
 ## Rule
 

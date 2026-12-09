@@ -7,8 +7,10 @@ rem tripal_dual_cuda always builds for sm_89 (RTX 4090) and sm_75 (RTX 2080 Ti).
 rem Pass check to also build and run the focused GPU regressions. The dual-lattice test reads the plans that
 rem python -B -m unittest experiments.dual_lattice.test_parity_cpu dumps under bin\dual_lattice\parity_plans.
 rem Pass audit to build only the enumeration-audit binaries under bin\dual_lattice\audit (nothing else is touched):
-rem tripal_dual_cuda_audit.exe (the normal program) and tripal_dual_cuda_fault1/2/3.exe (TEST ONLY fault injection,
-rem DUAL_AUDIT_FAULT in src\dual\audit.h: drop a frontier subtree, run one twice, drop a resumed item).
+rem tripal_dual_cuda_audit.exe (the normal program) and tripal_dual_cuda_fault1/2/3/5.exe (TEST ONLY fault injection,
+rem DUAL_AUDIT_FAULT in src\dual\audit.h: drop a frontier subtree, run one twice, drop a resumed item, replace one
+rem subtree with a copy of another). Each is stamped with the source identity of the files it compiles
+rem (experiments\dual_lattice\source_identity.py), printed by --build-identity.
 
 where cl >nul 2>nul
 if not errorlevel 1 goto :build
@@ -30,13 +32,20 @@ set "DUAL_GENCODE=-gencode arch=compute_89,code=sm_89 -gencode arch=compute_75,c
 set "DUAL_SOURCES=src\dual\frontier.c src\dual\search_cpu.c src\dual\plan.c src\dual\plan_load.c src\dual\audit.c"
 if /i not "%~1"=="audit" goto :production
 if not exist bin\dual_lattice\audit mkdir bin\dual_lattice\audit
-nvcc -O3 %DUAL_GENCODE% -o bin\dual_lattice\audit\tripal_dual_cuda_audit.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
+set "SOURCE_IDENTITY="
+for /f "delims=" %%i in ('python -B -m experiments.dual_lattice.source_identity gpu') do set "SOURCE_IDENTITY=%%i"
+if not defined SOURCE_IDENTITY (
+    echo could not compute the source identity with python
+    exit /b 1
+)
+set "STAMP=-DDUAL_SOURCE_IDENTITY=%SOURCE_IDENTITY%"
+nvcc -O3 %DUAL_GENCODE% %STAMP% -o bin\dual_lattice\audit\tripal_dual_cuda_audit.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
 if errorlevel 1 exit /b 1
-for %%f in (1 2 3) do (
-    nvcc -O3 %DUAL_GENCODE% -DDUAL_AUDIT_FAULT=%%f -o bin\dual_lattice\audit\tripal_dual_cuda_fault%%f.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
+for %%f in (1 2 3 5) do (
+    nvcc -O3 %DUAL_GENCODE% %STAMP% -DDUAL_AUDIT_FAULT=%%f -o bin\dual_lattice\audit\tripal_dual_cuda_fault%%f.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
     if errorlevel 1 exit /b 1
 )
-echo built bin\dual_lattice\audit\tripal_dual_cuda_audit.exe and tripal_dual_cuda_fault1/2/3.exe
+echo built bin\dual_lattice\audit\tripal_dual_cuda_audit.exe and tripal_dual_cuda_fault1/2/3/5.exe source %SOURCE_IDENTITY%
 exit /b 0
 
 :production

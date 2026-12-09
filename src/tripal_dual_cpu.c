@@ -22,6 +22,7 @@
  *   --diagnostics   also print `straddle B=<b> nodes=<n>`
  *   --depth-stats   also print the per-depth audit records of src/dual/audit.h after each length line
  *   --dump-nodes    also print one `node` line per examined child (small lengths only; implies --depth-stats)
+ *   tripal_dual_cpu --build-identity   print `build source=<identity> fault=<n>` and exit (src/dual/audit.h)
  *
  * Output per bit length: HIT <decimal> lines, then
  *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1>
@@ -83,6 +84,11 @@ int main(int argc, char **argv)
     const char *plan_directory = NULL;
     int diagnostics = 0, depth_stats_enabled = 0, dump_nodes = 0;
     search_options options = {1, 1, 0, 0, {{0}}};
+    search_audit_announce_fault();
+    if (argc == 2 && !strcmp(argv[1], "--build-identity")) {
+        search_audit_print_build(stdout);
+        return 0;
+    }
     if (argc < 3 || parse_count(argv[1], 1, DUAL_MAX_BITS / 4, &hex_from)
         || parse_count(argv[2], hex_from, DUAL_MAX_BITS / 4, &hex_to)) return usage();
     for (int index = 3; index < argc; index++) {
@@ -109,6 +115,7 @@ int main(int argc, char **argv)
     search_audit *audit = depth_stats_enabled ? calloc(1, sizeof *audit) : NULL;
     if (!plan || !tables || (depth_stats_enabled && !audit)) return 2;
     if (audit && dump_nodes) audit->node_dump = stdout;
+    if (audit) search_audit_print_build(stdout);
     int status = 0;
     for (int bits = (int)(4 * (hex_from - 1) + 1); bits <= 4 * hex_to && status == 0; bits++) {
         if (length_plan_build(plan, bits)) {

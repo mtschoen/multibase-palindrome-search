@@ -222,6 +222,27 @@ class FaultDetectionTests(unittest.TestCase):
                             for failure in checks.exhaustive_failures(tree, audit_of(tree, nodes))))
 
 
+class HitListTests(unittest.TestCase):
+    def setUp(self):
+        self.tree = build_tree(3)      # B=3 has two hits, 5 and 7
+        self.nodes = simulate(self.tree, lambda depth, lo: 'descended' if depth < self.tree.depth_max
+                              else 'accept' if str(lo) == str(lo)[::-1] else 'leaf_reject')
+        self.audit = audit_of(self.tree, self.nodes)
+        self.assertGreaterEqual(len(self.audit.counts['hits']), 2)
+
+    def test_hit_order_does_not_matter_between_engines(self):
+        """The CPU lists hits in search order, the GPU ascending."""
+        other = audit_of(self.tree, self.nodes)
+        other.counts['hits'] = list(reversed(other.counts['hits']))
+        self.assertEqual(checks.record_differences('order', self.audit, other), [])
+
+    def test_listed_hits_must_be_the_accepted_leaves(self):
+        self.assertEqual(checks.exhaustive_failures(self.tree, self.audit), [])
+        self.audit.counts['hits'] = self.audit.counts['hits'][:-1] + [self.audit.counts['hits'][-1] + 2]
+        failures = checks.exhaustive_failures(self.tree, self.audit)
+        self.assertTrue(any('hits' in failure and 'accepted leaves' in failure for failure in failures), failures)
+
+
 class ShardAndCutTests(unittest.TestCase):
     def setUp(self):
         self.tree = build_tree(119)

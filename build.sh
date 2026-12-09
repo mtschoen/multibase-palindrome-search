@@ -38,8 +38,11 @@ if [ "${1:-}" = "audit" ]; then
     case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SUFFIX=.exe ;; *) SUFFIX= ;; esac
     AUDIT="$BIN/dual_lattice/audit"
     mkdir -p "$AUDIT"
-    "$CC" $CFLAGS -o "$AUDIT/tripal_dual_cpu_audit$SUFFIX" $DUAL_CPU_SOURCES
-    "$CC" $CFLAGS -DDUAL_AUDIT_FAULT=4 -o "$AUDIT/tripal_dual_cpu_fault4$SUFFIX" $DUAL_CPU_SOURCES
+    # the exact sources compiled, hashed (experiments/dual_lattice/source_identity.py) and printed by --build-identity
+    IDENTITY=$("${PYTHON:-python}" -B -m experiments.dual_lattice.source_identity cpu | tr -d '\r')
+    STAMP="-DDUAL_SOURCE_IDENTITY=$IDENTITY"
+    "$CC" $CFLAGS "$STAMP" -o "$AUDIT/tripal_dual_cpu_audit$SUFFIX" $DUAL_CPU_SOURCES
+    "$CC" $CFLAGS "$STAMP" -DDUAL_AUDIT_FAULT=4 -o "$AUDIT/tripal_dual_cpu_fault4$SUFFIX" $DUAL_CPU_SOURCES
     echo "built $AUDIT/tripal_dual_cpu_audit$SUFFIX $AUDIT/tripal_dual_cpu_fault4$SUFFIX"
     exit 0
 fi

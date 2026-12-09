@@ -19,10 +19,22 @@
 #include "depth_stats.h"
 
 /* TEST ONLY fault injection, set with -DDUAL_AUDIT_FAULT=<n> in audit test builds, never in production builds:
- * 1 drops one frontier subtree, 2 runs one frontier subtree twice, 3 drops one resumed item (GPU driver); 4 skips
- * one child at level 1 (CPU driver). The enumeration audit must report each. */
+ * 1 drops one frontier subtree, 2 runs one frontier subtree twice, 3 drops one resumed item, 5 replaces one
+ * frontier subtree with a copy of another (per-depth counts still balance at the deepest frontier) (GPU driver);
+ * 4 skips one child at level 1 (CPU driver). The enumeration audit must report each. A fault build announces
+ * itself on every run (search_audit_announce_fault). */
 #ifndef DUAL_AUDIT_FAULT
 #define DUAL_AUDIT_FAULT 0
+#endif
+
+/* Source identity stamped by the audit build targets (-DDUAL_SOURCE_IDENTITY=<hex>, computed by
+ * experiments/dual_lattice/source_identity.py over the exact files compiled); "unstamped" otherwise. */
+#define DUAL_STRINGIFY_VALUE(value) #value
+#define DUAL_STRINGIFY(value) DUAL_STRINGIFY_VALUE(value)
+#ifdef DUAL_SOURCE_IDENTITY
+#define DUAL_SOURCE_IDENTITY_TEXT DUAL_STRINGIFY(DUAL_SOURCE_IDENTITY)
+#else
+#define DUAL_SOURCE_IDENTITY_TEXT "unstamped"
 #endif
 
 #ifdef __cplusplus
@@ -46,6 +58,12 @@ void search_audit_print_node(FILE *out, int bits, const node_record *node);
 void search_audit_print(FILE *out, const length_plan *plan, int cut_used, const depth_stats *stats);
 
 void depth_stats_merge(depth_stats *into, const depth_stats *part);
+
+/* Prints `build source=<identity> fault=<n>` (the answer to --build-identity). */
+void search_audit_print_build(FILE *out);
+
+/* In a fault build, prints `fault_build fault=<n> TEST ONLY` to stdout and stderr; otherwise nothing. */
+void search_audit_announce_fault(void);
 
 #ifdef __cplusplus
 }
