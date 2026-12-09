@@ -7,6 +7,9 @@
 #   sh build.sh check    build, then run self-tests, cross-program agreement
 #                        on the base 2 + base 16 palindrome list, and the
 #                        incremental-residue verify mode up to 24 hex digits
+#   sh build.sh check-dual  build and run only the dual-lattice shared core
+#                        tests (tests/dual_core_test.c); needs the plans under
+#                        bin/dual_lattice/plans (see experiments/dual_lattice)
 set -eu
 
 CC="${CC:-clang}"
@@ -15,6 +18,16 @@ RTLIB="${RTLIB:--rtlib=compiler-rt}"   # 128-bit division helpers; harmless on L
 BIN="${BIN:-bin}"
 
 mkdir -p "$BIN"
+
+if [ "${1:-}" = "check-dual" ]; then
+    "$CC" $CFLAGS -o "$BIN/dual_core_test" tests/dual_core_test.c src/dual/plan.c src/dual/plan_load.c
+    echo "built $BIN/dual_core_test"
+    mkdir -p "$BIN/dual_lattice/plans"
+    "$BIN/dual_core_test" "$BIN/dual_lattice/plans" "$BIN"
+    echo "check-dual passed"
+    exit 0
+fi
+
 "$CC" $CFLAGS -o "$BIN/tripal" src/tripal.c
 "$CC" $CFLAGS -o "$BIN/tripal_hex" src/tripal_hex.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal128" src/tripal128.c
