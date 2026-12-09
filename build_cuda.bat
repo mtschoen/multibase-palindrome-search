@@ -1,9 +1,11 @@
 @echo off
 setlocal
-rem Builds src\tripal_cuda.cu with nvcc. nvcc needs the MSVC host compiler on PATH;
+rem Builds src\tripal_cuda.cu and src\tripal_dual_cuda.cu with nvcc. nvcc needs the MSVC host compiler on PATH;
 rem if cl.exe is not already there, this loads it from any Visual Studio 2022 edition.
-rem Set CUDA_ARCH to override the GPU architecture (default: native, the GPU in this machine).
-rem Pass check to also build and run the focused GPU regressions.
+rem Set CUDA_ARCH to override the GPU architecture of tripal_cuda (default: native, the GPU in this machine).
+rem tripal_dual_cuda always builds for sm_89 (RTX 4090) and sm_75 (RTX 2080 Ti).
+rem Pass check to also build and run the focused GPU regressions. The dual-lattice test reads the plans that
+rem python -B -m unittest experiments.dual_lattice.test_parity_cpu dumps under bin\dual_lattice\parity_plans.
 
 where cl >nul 2>nul
 if not errorlevel 1 goto :build
@@ -24,8 +26,17 @@ if not exist bin mkdir bin
 nvcc -O3 -arch=%CUDA_ARCH% -o bin\tripal_cuda.exe src\tripal_cuda.cu
 if errorlevel 1 exit /b 1
 echo built bin\tripal_cuda.exe
+set "DUAL_GENCODE=-gencode arch=compute_89,code=sm_89 -gencode arch=compute_75,code=sm_75"
+set "DUAL_SOURCES=src\dual\frontier.c src\dual\search_cpu.c src\dual\plan.c src\dual\plan_load.c"
+nvcc -O3 %DUAL_GENCODE% -o bin\tripal_dual_cuda.exe src\tripal_dual_cuda.cu %DUAL_SOURCES%
+if errorlevel 1 exit /b 1
+echo built bin\tripal_dual_cuda.exe
 if /i not "%~1"=="check" exit /b 0
 nvcc -O3 -arch=%CUDA_ARCH% -o bin\tripal_cuda_test.exe tests\tripal_cuda_test.cu
 if errorlevel 1 exit /b 1
 bin\tripal_cuda_test.exe
+if errorlevel 1 exit /b 1
+nvcc -O3 %DUAL_GENCODE% -o bin\tripal_dual_cuda_test.exe tests\tripal_dual_cuda_test.cu %DUAL_SOURCES%
+if errorlevel 1 exit /b 1
+bin\tripal_dual_cuda_test.exe bin\dual_lattice\parity_plans
 if errorlevel 1 exit /b 1

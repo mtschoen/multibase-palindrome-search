@@ -33,7 +33,11 @@ REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATCHED_BINARY = pathlib.Path(os.environ.get(
     'DUAL_LATTICE_PATCHED_BINARY',
     REPOSITORY_ROOT / 'bin' / 'reference' / 'patched' / 'engine' / 'tripal'))
-OUR_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cpu.exe' if sys.platform == 'win32' else 'tripal_dual_cpu')
+EXECUTABLE_SUFFIX = '.exe' if sys.platform == 'win32' else ''
+# A test-specific build, so the parity run never replaces the production bin/tripal_dual_cpu.
+OUR_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cpu_parity' + EXECUTABLE_SUFFIX)
+# The normal build of build_cuda.bat; the GPU tests skip when it is absent.
+GPU_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cuda' + EXECUTABLE_SUFFIX)
 OUR_SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c']
 PLAN_ROOT = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'parity_plans'
 WSL_DISTRIBUTION = 'Ubuntu-24.04'
@@ -90,11 +94,11 @@ def run_reference(hex_from, hex_to, extra_environment=(), threads=2, cut=None, d
     return _reference_cache[key]
 
 
-def run_ours(hex_from, hex_to, *arguments, check=True):
-    process = subprocess.run([str(OUR_BINARY), str(hex_from), str(hex_to), *map(str, arguments)],
+def run_ours(hex_from, hex_to, *arguments, check=True, binary=OUR_BINARY):
+    process = subprocess.run([str(binary), str(hex_from), str(hex_to), *map(str, arguments)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=TIMEOUT)
     if check and process.returncode != 0:
-        raise AssertionError('tripal_dual_cpu failed (%d): %s' % (process.returncode, process.stderr))
+        raise AssertionError('%s failed (%d): %s' % (binary.name, process.returncode, process.stderr))
     return process
 
 
@@ -122,12 +126,12 @@ def parse_ours(output):
     return results, straddles
 
 
-def ours(hex_from, hex_to, *arguments):
-    return parse_ours(run_ours(hex_from, hex_to, *arguments).stdout)[0]
+def ours(hex_from, hex_to, *arguments, binary=OUR_BINARY):
+    return parse_ours(run_ours(hex_from, hex_to, *arguments, binary=binary).stdout)[0]
 
 
-def ours_with_plans(hex_from, hex_to, *arguments):
-    return ours(hex_from, hex_to, '--plan-dir', plan_directory(hex_from, hex_to), *arguments)
+def ours_with_plans(hex_from, hex_to, *arguments, binary=OUR_BINARY):
+    return ours(hex_from, hex_to, '--plan-dir', plan_directory(hex_from, hex_to), *arguments, binary=binary)
 
 
 def closed_form_count(bit_length):
@@ -186,14 +190,15 @@ class StandaloneTests(unittest.TestCase):
 
 @unittest.skipUnless(PATCHED_BINARY.exists(), 'patched reference build not present')
 class ParityTests(unittest.TestCase):
-    def assert_parity(self, hex_from, hex_to, bit_lengths=None, environment=(), arguments=(), threads=2, cut=None):
+    def assert_parity(self, hex_from, hex_to, bit_lengths=None, environment=(), arguments=(), threads=2, cut=None,
+                      binary=OUR_BINARY):
         """Sieve off on both sides at every selected length; sieve on where sieve_parity_holds. Returns our
-        sieve-on and sieve-off results."""
+        sieve-on and sieve-off results. binary is the CPU test build or the GPU driver."""
         results = []
         for sieve_on in (False, True):
             reference = run_reference(hex_from, hex_to, [*environment, *([] if sieve_on else ['TP_NOMOD11=1'])],
                                       threads, cut)
-            mine = ours_with_plans(hex_from, hex_to, *arguments, *([] if sieve_on else ['--no-mod11']))
+            mine = ours_with_plans(hex_from, hex_to, *arguments, *([] if sieve_on else ['--no-mod11']), binary=binary)
             self.assertEqual(sorted(mine), sorted(reference))
             for bit_length in bit_lengths or sorted(reference):
                 if sieve_on and not sieve_parity_holds(bit_length):
@@ -209,9 +214,16 @@ class ParityTests(unittest.TestCase):
         self.assertGreater(sum(map(sieve_parity_holds, range(1, 121))), 60)
 
     def test_counts_dual_active(self):
+        self.check_counts_dual_active(OUR_BINARY)
+
+    @unittest.skipUnless(GPU_BINARY.exists(), 'GPU driver not built (build_cuda.bat)')
+    def test_gpu_counts_dual_active(self):
+        self.check_counts_dual_active(GPU_BINARY)
+
+    def check_counts_dual_active(self, binary):
         for length in (64, 65, 80):
-            with self.subTest(hex_length=length):
-                self.assert_parity(length, length)
+            with self.subTest(hex_length=length, binary=binary.name):
+                self.assert_parity(length, length, binary=binary)
                 levels = [plan_level_count(plan_directory(length, length) / ('%d.plan' % bits))
                           for bits in (4 * length - 1, 4 * length)]
                 self.assertTrue(all(count > 0 for count in levels), levels)
@@ -268,6 +280,13 @@ class ParityTests(unittest.TestCase):
                 self.assertEqual(files, dumps['default'])
 
     def test_mod11_sieve_uses_true_digit_count(self):
+        self.check_mod11_sieve_uses_true_digit_count(OUR_BINARY)
+
+    @unittest.skipUnless(GPU_BINARY.exists(), 'GPU driver not built (build_cuda.bat)')
+    def test_gpu_mod11_sieve_uses_true_digit_count(self):
+        self.check_mod11_sieve_uses_true_digit_count(GPU_BINARY)
+
+    def check_mod11_sieve_uses_true_digit_count(self, binary):
         # 1030953209871 = 0xF00999900F (B=40) has 13 digits, one more than 2^39, and is not divisible by 11. His
         # dec_digits_of reports 12 digits, so his sieve drops it under TP_WEAKPAL=1 unless TP_NOMOD11=1. The odd
         # true length means a sound sieve must keep it.
@@ -276,9 +295,16 @@ class ParityTests(unittest.TestCase):
         run_reference(10, 10)                       # dumps the hex 10 plans
         for arguments in (('--weak', 1), ('--weak', 1, '--no-prune')):
             with self.subTest(arguments=arguments):
-                self.assertIn(planted, ours_with_plans(10, 10, *arguments)[40][3])
+                self.assertIn(planted, ours_with_plans(10, 10, *arguments, binary=binary)[40][3])
 
     def test_planted_offset(self):
+        self.check_planted_offset(OUR_BINARY)
+
+    @unittest.skipUnless(GPU_BINARY.exists(), 'GPU driver not built (build_cuda.bat)')
+    def test_gpu_planted_offset(self):
+        self.check_planted_offset(GPU_BINARY)
+
+    def check_planted_offset(self, binary):
         bit_length = 159
         generator = random.Random(20261208)
         top_mask = sum(1 << site for site in top_orbit_sites(bit_length))
@@ -295,7 +321,7 @@ class ParityTests(unittest.TestCase):
         self.assertGreater(offset, 0)
         length = hex_length(bit_length)
         mine = self.assert_parity(length, length, environment=['TP_OFFSET=%d' % offset],
-                                  arguments=('--offset', offset))[0]
+                                  arguments=('--offset', offset), binary=binary)[0]
         self.assertTrue(sieve_parity_holds(bit_length))
         self.assertIn(palindrome, mine[bit_length][3])
 
