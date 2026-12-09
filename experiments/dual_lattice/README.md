@@ -24,6 +24,26 @@ The script also builds a second copy in `bin/reference/patched/` with
 windows; counts are unchanged). See `plan_format.md`, and check a plan with
 `python -B -m experiments.dual_lattice.verify_plan <plan>`.
 
+## CPU reference search
+
+`bin/tripal_dual_cpu <hex_from> <hex_to> --plan-dir <dir>` (built by
+`sh build.sh`; sources `src/tripal_dual_cpu.c` and `src/dual/`) runs the same
+search single-threaded and prints, per bit length,
+
+    length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=1
+
+after one `HIT <decimal>` line per hit. Counts mirror his `hexdfs` in the
+certified configuration with `--threads 2` (task cut 12). `--cut 0` mirrors his
+single-threaded run, whose counts can differ: a task restarts without a shared
+decimal prefix, which switches the dual test off at the cut level. A length
+where his engine can build dual levels needs its plan file.
+`python -B -m unittest experiments.dual_lattice.test_parity_cpu` compares
+counts and hits with the patched reference build (about 2 minutes).
+
+Mirrored quirk: his mod 11 leaf sieve takes the decimal length from
+`dec_digits_of`, which returns the digit count of 2^(bits-1). For a value with
+one digit more, the sieve applies the even-length rule to the wrong length.
+
 ## Rule
 
 His source, builds and run outputs stay under the ignored `bin/` directory.

@@ -1,0 +1,46 @@
+/* Single-threaded CPU reference search over one bit length. Host only.
+ *
+ * Method from MuditAtrey, https://github.com/MuditAtrey/palindromes-2-10-16
+ * (MIT): the driver mirrors hexdfs_from, tp_hexdfs_run and the task cut of
+ * hexdfs_mt_once / tp_hexdfs_run_mt in engine/src/search.c; the per-length
+ * tables mirror hexplan_prepare (ddig, dstr, dlo9, add11) and dual_build (add).
+ */
+#ifndef DUAL_SEARCH_CPU_H
+#define DUAL_SEARCH_CPU_H
+
+#include "search_step.h"
+
+/* His hexdfs default cut (main.c) and task array size (TP_CAP). */
+#define SEARCH_DEFAULT_CUT 12
+#define SEARCH_DEFAULT_TASK_CAP 65536
+
+typedef struct {
+    int prune_enabled;
+    int weak;
+    int offset_enabled;
+    wide_t offset;
+} search_options;
+
+typedef void (*search_hit_function)(void *context, const char *decimal);
+
+typedef struct {
+    search_counters counters;
+    int complete;               /* 0 when even cut 1 overflows the task cap (his TASK CAP EXCEEDED) */
+    int cut_used;               /* 0: serial semantics */
+} search_result;
+
+/* Fills the tables for a plan built by length_plan_build (dual levels loaded or not). Returns 0. */
+int search_tables_build(search_tables *tables, const length_plan *plan, const search_options *options);
+
+/* 1 when his dual_build could keep a dual level for this length: some level d in 1..depth_max-2 has at least 8
+ * undecided orbits and modulus exponent K = digits(2^(sites-1)) - ddig[d-1] - 2 of at least 2. Such a length needs
+ * its plan file. */
+int search_dual_eligible(const length_plan *plan);
+
+/* Searches one bit length. cut > 0 mirrors his threaded run (--threads >= 2 --cut cut): a task starts below the
+ * cut with no shared prefix, and a cut whose task count exceeds task_cap is retried 2 levels shallower. cut == 0
+ * is his single-threaded run. Hits of the final attempt go to on_hit in search order. */
+void search_length(const length_plan *plan, const search_tables *tables, int cut, int task_cap,
+                   search_hit_function on_hit, void *hit_context, search_result *result);
+
+#endif

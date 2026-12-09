@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Builds the four search programs with clang and optionally runs the fast
+# Builds the five search programs with clang and optionally runs the fast
 # consistency checks. Mirrors the Makefile for environments without make
 # (for example Git Bash on Windows, where this script was tested).
 #
@@ -32,7 +32,8 @@ fi
 "$CC" $CFLAGS -o "$BIN/tripal_hex" src/tripal_hex.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal128" src/tripal128.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal_wide" src/tripal_wide.c
-echo "built $BIN/tripal $BIN/tripal_hex $BIN/tripal128 $BIN/tripal_wide"
+"$CC" $CFLAGS -o "$BIN/tripal_dual_cpu" src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c
+echo "built $BIN/tripal $BIN/tripal_hex $BIN/tripal128 $BIN/tripal_wide $BIN/tripal_dual_cpu"
 
 if [ "${1:-}" = "check" ]; then
     "$BIN/tripal128" selftest

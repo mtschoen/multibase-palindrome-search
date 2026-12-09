@@ -1,4 +1,4 @@
-# Builds the four search programs with clang. On Windows the 128-bit and 256-bit
+# Builds the five search programs with clang. On Windows the 128-bit and 256-bit
 # programs need compiler-rt for 128-bit division helpers; on Linux and macOS the
 # flag is harmless.
 CC ?= clang
@@ -6,7 +6,8 @@ CFLAGS ?= -O3 -march=native -Wall -Wextra
 RTLIB ?= -rtlib=compiler-rt
 BIN ?= bin
 
-PROGRAMS = $(BIN)/tripal $(BIN)/tripal_hex $(BIN)/tripal128 $(BIN)/tripal_wide
+PROGRAMS = $(BIN)/tripal $(BIN)/tripal_hex $(BIN)/tripal128 $(BIN)/tripal_wide $(BIN)/tripal_dual_cpu
+DUAL_CPU_SOURCES = src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c
 
 all: $(PROGRAMS)
 
@@ -24,6 +25,9 @@ $(BIN)/tripal128: src/tripal128.c | $(BIN)
 
 $(BIN)/tripal_wide: src/tripal_wide.c | $(BIN)
 	$(CC) $(CFLAGS) $(RTLIB) -o $@ $<
+
+$(BIN)/tripal_dual_cpu: $(DUAL_CPU_SOURCES) $(wildcard src/dual/*.h) | $(BIN)
+	$(CC) $(CFLAGS) -o $@ $(DUAL_CPU_SOURCES)
 
 # Fast consistency checks: decimal self-tests, cross-program agreement on the
 # base 2 + base 16 palindrome list, and the incremental-residue verify mode.
