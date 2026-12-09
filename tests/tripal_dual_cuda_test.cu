@@ -167,8 +167,11 @@ static bool forced_tiny_buffers(void)
         options.buffer_capacity = 16;
         const signature cpu = cpu_signature(&state, SEARCH_DEFAULT_CUT);
         const signature gpu = gpu_signature(&state, &options);
-        if (!same_signature(cpu, gpu)) {
-            print_mismatch("forced_tiny_buffers", bits, "capacity=16", cpu, gpu);
+        options.frontier_depth = 0;         /* resumed items overflow the 16-entry buffer */
+        options.node_budget = 4;
+        const signature resumed = gpu_signature(&state, &options);
+        if (!same_signature(cpu, gpu) || !same_signature(cpu, resumed)) {
+            print_mismatch("forced_tiny_buffers", bits, "capacity=16", cpu, same_signature(cpu, gpu) ? resumed : gpu);
             return false;
         }
     }
@@ -252,6 +255,42 @@ static bool shards_sum_to_whole(void)
     return true;
 }
 
+/* Threads that hit the node budget hand back one item per unfinished frame, so a full launch returns many more
+ * items than it ran. With frontier depth 0 and a budget of 16 at B=255 (hex 64, 752754 nodes, subtrees about 30
+ * levels deep) nearly every thread hits the budget; the resume buffer must grow and re-run a bounded number of
+ * times instead of splitting nearly every launch. */
+static bool budget_resumes_without_splitting(void)
+{
+    static length_state state;
+    const int bits = 255;
+    if (!prepare_length(&state, bits, "64-64", &certified)) return false;
+    dual_cuda_options options = default_options();
+    options.frontier_depth = 0;
+    options.node_budget = 16;
+    options.buffer_capacity = 1024;
+    const signature cpu = cpu_signature(&state, SEARCH_DEFAULT_CUT);
+    dual_cuda_result gpu;
+    dual_cuda_search_length(&state.plan, &state.tables, &options, &gpu);
+    signature result;
+    result.counters = gpu.counters;
+    result.complete = gpu.complete;
+    result.cut_used = gpu.cut_used;
+    const long reruns = gpu.overflow_reruns, launches = gpu.launches;
+    dual_cuda_result_free(&gpu);
+    if (!same_signature(cpu, result)) {
+        print_mismatch("budget_resumes_without_splitting", bits, "frontier-depth=0 node-budget=16", cpu, result);
+        return false;
+    }
+    if (reruns > 8) {
+        fprintf(stderr, "FAIL: budget_resumes_without_splitting: %ld overflow re-runs in %ld launches (want <= 8)\n",
+                reruns, launches);
+        return false;
+    }
+    printf("PASS: budget_resumes_without_splitting: B=%d equal to the CPU; %ld overflow re-runs in %ld launches\n",
+           bits, reruns, launches);
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -262,5 +301,6 @@ int main(int argc, char **argv)
     const bool small = gpu_matches_cpu_small();
     const bool tiny = forced_tiny_buffers();
     const bool shards = shards_sum_to_whole();
-    return small && tiny && shards ? 0 : 1;
+    const bool budget = budget_resumes_without_splitting();
+    return small && tiny && shards && budget ? 0 : 1;
 }

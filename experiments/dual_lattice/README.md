@@ -52,9 +52,10 @@ thread then runs one subtree with the step functions of
 `src/dual/search_step.h`. A thread that examines `--node-budget` children
 (default 65536) in one launch hands its unfinished stack nodes back to the
 host, which queues them for a later launch. This keeps launches short and
-balances uneven subtrees. A launch whose hit or resume buffer
-(`--buffer-capacity`, default 131072) overflows is not credited: it is split
-in halves, or re-run with a larger buffer for a single subtree.
+balances uneven subtrees. A launch whose output overflows its buffer
+(`--buffer-capacity`, default 131072) is not credited. A hit overflow splits
+the launch in halves, or re-runs a single subtree with a larger buffer. A
+resume overflow grows the resume buffer and re-runs the launch.
 
 The task cut is chosen on the host before the search, exactly as
 `search_length` retries it (`--cut`, default 12; `--task-cap`). The restart at

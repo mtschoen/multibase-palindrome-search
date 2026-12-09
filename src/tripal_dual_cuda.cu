@@ -17,8 +17,8 @@
  *   --shard K/M          search only the frontier subtrees whose index is K mod M; shard 0 also counts the nodes
  *                        the host examined above the frontier, so the M shards sum to the whole length
  *   --frontier-depth D   expand to depth D (default: the first depth with at least 16384 subtrees)
- *   --buffer-capacity N  subtrees per launch, and hits and resumed nodes each launch may return (default 131072);
- *                        a launch that overflows is split or re-run, never credited
+ *   --buffer-capacity N  subtrees per launch, and the initial room for the hits and resumed nodes a launch
+ *                        returns (default 131072); a launch that overflows is split or re-run, never credited
  *   --node-budget N      children one thread examines per launch before it hands its stack back (default 65536)
  *
  * Output per bit length: HIT <decimal> lines (ascending), then
@@ -48,7 +48,7 @@
 #define DUAL_CUDA_BLOCK_SIZE 64
 
 #define CUDA_CHECK(call) do { cudaError_t error = (call); if (error != cudaSuccess) { \
-    fprintf(stderr, "CUDA error %s at %s:%d\n", cudaGetErrorString(error), __FILE__, __LINE__); exit(1); } } while (0)
+    fprintf(stderr, "CUDA error %s at %s:%d\n", cudaGetErrorString(error), __FILE__, __LINE__); exit(2); } } while (0)
 
 typedef struct {
     int cut, task_cap;
@@ -163,8 +163,9 @@ template <typename Entry> static void grow_buffer(Entry **buffer, size_t *capaci
     *capacity = grown;
 }
 
-/* Runs items[0, count) and credits counters, hits and resumed items only when no output buffer overflowed. An
- * overflowing launch is split in halves; a single item that overflows re-runs with a larger buffer. */
+/* Runs items[0, count) and credits counters, hits and resumed items only when no output buffer overflowed. A
+ * launch whose hits overflow is split in halves (a single item re-runs with a larger hit buffer); a launch whose
+ * resumed items overflow re-runs with a larger resume buffer. */
 static void run_items(device_search *device, const frontier_item *items, size_t count, search_counters *counters,
                       std::vector<decimal_t> *hits, std::vector<frontier_item> *pending, dual_cuda_result *result)
 {
@@ -185,14 +186,17 @@ static void run_items(device_search *device, const frontier_item *items, size_t 
     CUDA_CHECK(cudaMemcpy(&resumed_total, device->resumed_count, sizeof resumed_total, cudaMemcpyDeviceToHost));
     if (hit_total > device->hit_capacity || resumed_total > device->resumed_capacity) {
         result->overflow_reruns++;
-        if (count > 1) {
-            run_items(device, items, count / 2, counters, hits, pending, result);
-            run_items(device, items + count / 2, count - count / 2, counters, hits, pending, result);
-            return;
-        }
-        if (hit_total > device->hit_capacity) grow_buffer(&device->hits, &device->hit_capacity, (size_t)hit_total);
+        /* A thread hands back at most one item per frame of its stack, so the resume buffer grows to fit. */
         if (resumed_total > device->resumed_capacity) {
             grow_buffer(&device->resumed, &device->resumed_capacity, (size_t)resumed_total);
+        }
+        if (hit_total > device->hit_capacity) {
+            if (count > 1) {
+                run_items(device, items, count / 2, counters, hits, pending, result);
+                run_items(device, items + count / 2, count - count / 2, counters, hits, pending, result);
+                return;
+            }
+            grow_buffer(&device->hits, &device->hit_capacity, (size_t)hit_total);
         }
         run_items(device, items, count, counters, hits, pending, result);
         return;
