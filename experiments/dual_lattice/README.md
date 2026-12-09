@@ -104,6 +104,14 @@ As a result, counts with the sieve on equal his only at bit lengths where
 (bit length, shard) to `bin/dual_lattice/completions.jsonl` only when the process exited 0 and all four bit lengths
 of the hex length (4H-3 to 4H) printed `complete=1`. A record holds the counts, hits, cut, shard, the plan directory
 with a SHA-256 per plan file, the binary SHA-256 and the git commit (`+dirty` when tracked files are modified).
+Before the search starts, `run` reads every plan of the hex length once and verifies those bytes in-process with
+`verify_plan` (cached plans too); a missing or unsound plan means no search, no record and a non-zero exit. The plan
+files are re-hashed after the run and must be unchanged. A record names `verified_plan_sha256` (SHA-256 per bit
+length of the verified bytes) and `plan_verified` (verifier, git commit, levels and windows checked). `merge` refuses
+records without a verified plan hash and shards of one bit length whose plan hashes differ. For records written before
+this check, `audit-plans --hex-from A --hex-to B [--plan-dir D]` verifies the stored plans and appends one record per
+bit length to the sidecar `bin/dual_lattice/plan_audits.jsonl` (the original completion lines are never rewritten);
+`merge` accepts a legacy record only when a successful audit hashed the same plan the record says it used.
 `merge` sums the shards of each bit length with Python integers and reports missing shards; two records for one
 shard with different counts, or shards that disagree on the cut, are an error. `bench --hex H` times his engine
 (TP_DUAL=1, `--r5 0`, all cores) and the GPU (default adaptive frontier) on the same length, after dumping plans

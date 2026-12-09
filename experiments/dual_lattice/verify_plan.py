@@ -53,13 +53,12 @@ def window_values(multiplier, masks, modulus):
     return negative_sum, (-negative_sum) % modulus, positive_sum - negative_sum
 
 
-def _read_pairs(path):
+def _split_pairs(text):
     pairs = []
-    with open(path, encoding='utf-8') as handle:
-        for line_number, line in enumerate(handle, 1):
-            fields = line.split()
-            if fields:
-                pairs.append((line_number, fields))
+    for line_number, line in enumerate(text.splitlines(), 1):
+        fields = line.split()
+        if fields:
+            pairs.append((line_number, fields))
     return pairs
 
 
@@ -80,7 +79,17 @@ def _integer(text, line_context):
 
 
 def verify_plan(path):
-    pairs = _read_pairs(path)
+    with open(path, 'rb') as handle:
+        return verify_plan_bytes(handle.read())
+
+
+def verify_plan_bytes(data):
+    """Verify plan bytes already in memory, so a caller can hash and verify the very same bytes."""
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError as error:
+        raise PlanError('plan is not UTF-8: %s' % error) from None
+    pairs = _split_pairs(text)
     position = 0
     header = {}
     for key in HEADER_KEYS:

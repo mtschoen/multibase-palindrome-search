@@ -1,0 +1,92 @@
+"""Merging of completion records of the GPU dual-lattice search, per bit length.
+
+The search is MuditAtrey's certified palindrome search
+(https://github.com/MuditAtrey/palindromes-2-10-16, MIT). This module only sums the counts that our port printed;
+it adds no search logic. Counts are Python integers throughout: an aggregate can pass 64 bits.
+"""
+
+import dataclasses
+
+
+class MergeError(Exception):
+    """Inconsistent completion records."""
+
+
+@dataclasses.dataclass
+class MergedLength:
+    bit_length: int
+    shard_total: int
+    complete: bool
+    missing_shards: list
+    nodes: int
+    prunes: int
+    leaves: int
+    hits: list
+    cut: int
+
+
+def verified_plan_hash(entry, audits):
+    """The verified plan hash of a record: its own field, or for a record from before plan verification the hash a
+    successful audit computed for the very plan the record says it used. None when neither exists."""
+    bits = str(entry['bit_length'])
+    own = (entry.get('verified_plan_sha256') or {}).get(bits)
+    if own:
+        return own
+    recorded = (entry.get('plan_sha256') or {}).get(bits)
+    for audit in audits:
+        if (audit.get('bit_length') == entry['bit_length'] and audit.get('verified') and recorded
+                and audit.get('verified_plan_sha256') == recorded):
+            return recorded
+    return None
+
+
+def merge_records(records, audits=()):
+    """Merge completion records into {bit_length: MergedLength}. Raises MergeError on contradictions, on a record
+    without a verified plan hash, and on shards of one bit length that used different plans."""
+    shards = {}
+    provenance = {}
+    plans = {}
+    for entry in records:
+        key = (entry['bit_length'], entry['shard_total'], entry['shard'])
+        if not 0 <= entry['shard'] < entry['shard_total']:
+            raise MergeError('bit length %d: shard %d outside 0..%d' % (key[0], key[2], key[1] - 1))
+        plan = verified_plan_hash(entry, audits)
+        if plan is None:
+            raise MergeError('bit length %d shard %d/%d: no verified plan hash (run audit-plans for records from '
+                             'before plan verification)' % (key[0], key[2], key[1]))
+        plans.setdefault(key[0], set()).add(plan)
+        if len(plans[key[0]]) > 1:
+            raise MergeError('bit length %d: records used different plans: %s' % (key[0], sorted(plans[key[0]])))
+        origin = (entry.get('git_commit'), entry.get('binary_sha256'),
+                  (entry.get('plan_sha256') or {}).get(str(entry['bit_length'])), plan)
+        provenance.setdefault(key[:2], set()).add(origin)
+        if len(provenance[key[:2]]) > 1:
+            raise MergeError('bit length %d (%d shards): records come from different binaries, commits or plans: %s'
+                             % (key[0], key[1], sorted(provenance[key[:2]], key=str)))
+        signature = (entry['nodes'], entry['prunes'], entry['leaves'], tuple(entry['hits']), entry['cut'])
+        if key in shards and shards[key] != signature:
+            raise MergeError('bit length %d shard %d/%d recorded twice with different counts: %s vs %s'
+                             % (key[0], key[2], key[1], shards[key], signature))
+        shards[key] = signature
+    groups = {}
+    for (bits, total, shard), signature in shards.items():
+        groups.setdefault((bits, total), {})[shard] = signature
+    merged = {}
+    for (bits, total), by_shard in sorted(groups.items()):
+        cuts = {signature[4] for signature in by_shard.values()}
+        if len(cuts) > 1:
+            raise MergeError('bit length %d: shards disagree on the cut: %s' % (bits, sorted(cuts, key=str)))
+        missing = [shard for shard in range(total) if shard not in by_shard]
+        hits = sorted({int(hit) for signature in by_shard.values() for hit in signature[3]})
+        candidate = MergedLength(bits, total, not missing, missing, sum(s[0] for s in by_shard.values()),
+                                 sum(s[1] for s in by_shard.values()), sum(s[2] for s in by_shard.values()),
+                                 hits, cuts.pop())
+        previous = merged.get(bits)
+        if previous is None or (candidate.complete and not previous.complete):
+            merged[bits] = candidate
+        elif candidate.complete and previous.complete and (
+                (candidate.nodes, candidate.prunes, candidate.leaves, candidate.hits)
+                != (previous.nodes, previous.prunes, previous.leaves, previous.hits)):
+            raise MergeError('bit length %d: complete runs with %d and %d shards disagree'
+                             % (bits, previous.shard_total, total))
+    return merged

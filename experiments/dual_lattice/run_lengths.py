@@ -7,11 +7,14 @@ benchmark, his engine; it adds no search logic.
 
 Subcommands:
   run     run hex lengths on the GPU and append one JSONL completion record per (bit length, shard)
-  merge   report, per bit length, whether all shards are complete, with counts summed as Python integers
+  merge   report, per bit length, whether all shards are complete, with counts summed as Python integers; refuses
+          records without a verified plan hash and shards of one bit length whose plan hashes differ
+  audit-plans  verify the stored plans of earlier runs and append the outcome to a sidecar (plan_audits.jsonl)
   bench   time his engine (all cores) against the GPU on one hex length and print the speedup
 
-A completion record is written only when the process exited 0 and every bit length of the hex length (4H-3 to 4H)
-printed a `length` line with complete=1. Counts are Python integers throughout; an aggregate can pass 64 bits.
+A completion record is written only when every plan was verified (plan_audit.py, in-process, on the bytes that are
+hashed) before the search started, the process exited 0, the plans are byte-identical after the run, and every bit
+length of the hex length (4H-3 to 4H) printed a `length` line with complete=1. Counts are Python integers throughout; an aggregate can pass 64 bits.
 """
 
 import argparse
@@ -26,7 +29,8 @@ import subprocess
 import sys
 import time
 
-from experiments.dual_lattice import measure_growth
+from experiments.dual_lattice import measure_growth, plan_audit
+from experiments.dual_lattice.completion_merge import MergedLength, MergeError, merge_records, verified_plan_hash  # noqa: F401
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXECUTABLE_SUFFIX = '.exe' if sys.platform == 'win32' else ''
@@ -35,6 +39,7 @@ PATCHED_BINARY_RELATIVE = pathlib.Path('bin/reference/patched/engine/tripal')
 DUAL_ROOT = REPOSITORY_ROOT / 'bin' / 'dual_lattice'
 COMPLETIONS_PATH = DUAL_ROOT / 'completions.jsonl'
 BENCH_PATH = DUAL_ROOT / 'bench.jsonl'
+PLAN_AUDITS_PATH = DUAL_ROOT / 'plan_audits.jsonl'
 RAW_DIRECTORY = DUAL_ROOT / 'raw'
 PLAN_DIRECTORY_ROOT = DUAL_ROOT / 'run_plans'
 DEFAULT_CUT = None
@@ -44,10 +49,6 @@ WSL_DISTRIBUTION = measure_growth.WSL_DISTRIBUTION
 
 class RunError(Exception):
     """A run that must not produce completion records."""
-
-
-class MergeError(Exception):
-    """Inconsistent completion records."""
 
 
 class BenchError(Exception):
@@ -64,19 +65,6 @@ class LengthCounts:
     complete: bool
     cut: int = None
     shard: tuple = None
-
-
-@dataclasses.dataclass
-class MergedLength:
-    bit_length: int
-    shard_total: int
-    complete: bool
-    missing_shards: list
-    nodes: int
-    prunes: int
-    leaves: int
-    hits: list
-    cut: int
 
 
 @dataclasses.dataclass
@@ -192,8 +180,18 @@ def run_hex_length(command, hex_length, shard, plan_directory, completions_path,
                    binary_path=GPU_BINARY, timeout=None):
     """Run one hex length; append its completion records only when it is fully and cleanly complete."""
     expected = bit_lengths_of(hex_length)
+    try:
+        verified = plan_audit.verify_plans(plan_directory, expected)   # also for cached plans
+    except plan_audit.PlanAuditError as error:
+        raise RunError('plan not verified, no search run, no records written: %s' % error)
     provenance = identity(binary_path, plan_directory, expected)   # snapshot before the run
+    provenance.update(plan_audit.verification_fields(verified, provenance['git_commit']))
+    provenance['plan_sha256'] = provenance['verified_plan_sha256']
     exit_code, text, _ = execute(command, raw_path, timeout)
+    try:
+        plan_audit.confirm_unchanged(plan_directory, verified)
+    except plan_audit.PlanAuditError as error:
+        raise RunError('%s; no records written' % error)
     if exit_code != 0:
         raise RunError('exit code %d; no records written (output in %s)' % (exit_code, raw_path))
     lengths = parse_length_lines(text)
@@ -225,49 +223,6 @@ def run_hex_length(command, hex_length, shard, plan_directory, completions_path,
 
 def read_records_text(text):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
-
-
-def merge_records(records):
-    """Merge completion records into {bit_length: MergedLength}. Raises MergeError on contradictions."""
-    shards = {}
-    provenance = {}
-    for entry in records:
-        key = (entry['bit_length'], entry['shard_total'], entry['shard'])
-        if not 0 <= entry['shard'] < entry['shard_total']:
-            raise MergeError('bit length %d: shard %d outside 0..%d' % (key[0], key[2], key[1] - 1))
-        origin = (entry.get('git_commit'), entry.get('binary_sha256'),
-                  (entry.get('plan_sha256') or {}).get(str(entry['bit_length'])))
-        provenance.setdefault(key[:2], set()).add(origin)
-        if len(provenance[key[:2]]) > 1:
-            raise MergeError('bit length %d (%d shards): records come from different binaries, commits or plans: %s'
-                             % (key[0], key[1], sorted(provenance[key[:2]], key=str)))
-        signature = (entry['nodes'], entry['prunes'], entry['leaves'], tuple(entry['hits']), entry['cut'])
-        if key in shards and shards[key] != signature:
-            raise MergeError('bit length %d shard %d/%d recorded twice with different counts: %s vs %s'
-                             % (key[0], key[2], key[1], shards[key], signature))
-        shards[key] = signature
-    groups = {}
-    for (bits, total, shard), signature in shards.items():
-        groups.setdefault((bits, total), {})[shard] = signature
-    merged = {}
-    for (bits, total), by_shard in sorted(groups.items()):
-        cuts = {signature[4] for signature in by_shard.values()}
-        if len(cuts) > 1:
-            raise MergeError('bit length %d: shards disagree on the cut: %s' % (bits, sorted(cuts, key=str)))
-        missing = [shard for shard in range(total) if shard not in by_shard]
-        hits = sorted({int(hit) for signature in by_shard.values() for hit in signature[3]})
-        candidate = MergedLength(bits, total, not missing, missing, sum(s[0] for s in by_shard.values()),
-                                 sum(s[1] for s in by_shard.values()), sum(s[2] for s in by_shard.values()),
-                                 hits, cuts.pop())
-        previous = merged.get(bits)
-        if previous is None or (candidate.complete and not previous.complete):
-            merged[bits] = candidate
-        elif candidate.complete and previous.complete and (
-                (candidate.nodes, candidate.prunes, candidate.leaves, candidate.hits)
-                != (previous.nodes, previous.prunes, previous.leaves, previous.hits)):
-            raise MergeError('bit length %d: complete runs with %d and %d shards disagree'
-                             % (bits, previous.shard_total, total))
-    return merged
 
 
 def sieve_comparable(bit_length):
@@ -393,7 +348,8 @@ def command_run(arguments):
         label = 'hex%d_shard%s' % (hex_length, '%d_of_%d' % shard if shard else 'all')
         try:
             written = run_hex_length(command, hex_length, shard, plan_directory, COMPLETIONS_PATH,
-                                     RAW_DIRECTORY / ('run_%s.txt' % label), timeout=arguments.timeout)
+                                     RAW_DIRECTORY / ('run_%s.txt' % label), binary_path=GPU_BINARY,
+                                     timeout=arguments.timeout)
         except RunError as error:
             print('hex %d: INCOMPLETE: %s' % (hex_length, error))
             status = 1
@@ -403,11 +359,16 @@ def command_run(arguments):
     return status
 
 
+def read_optional_records(path):
+    return read_records_text(path.read_text(encoding='utf-8')) if path.exists() else []
+
+
 def command_merge(arguments):
     path = pathlib.Path(arguments.completions) if arguments.completions else COMPLETIONS_PATH
+    audits_path = pathlib.Path(arguments.audits) if arguments.audits else path.with_name(PLAN_AUDITS_PATH.name)
     records = read_records_text(path.read_text(encoding='utf-8'))
     try:
-        merged = merge_records(records)
+        merged = merge_records(records, read_optional_records(audits_path))
     except MergeError as error:
         print('ERROR: %s' % error)
         return 1
@@ -421,6 +382,24 @@ def command_merge(arguments):
             total += entry.nodes
     print('total nodes over complete bit lengths: %d' % total)
     return 0 if all(entry.complete for entry in merged.values()) else 1
+
+
+def command_audit_plans(arguments):
+    """Verify stored plans and append one audit record per bit length to the sidecar; completions stay untouched."""
+    audits_path = pathlib.Path(arguments.audits) if arguments.audits else PLAN_AUDITS_PATH
+    commit = git_identity()
+    records = []
+    for hex_length in range(arguments.hex_from, arguments.hex_to + 1):
+        plan_directory = plan_directory_for(hex_length, arguments.plan_dir)
+        records += plan_audit.audit_hex_length(plan_directory, hex_length, bit_lengths_of(hex_length), commit)
+    audits_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(audits_path, 'a', encoding='utf-8') as audits_file:
+        audits_file.write(''.join(json.dumps(entry) + '\n' for entry in records))
+    failed = [entry['bit_length'] for entry in records if not entry['verified']]
+    for entry in records:
+        print('B=%d: %s' % (entry['bit_length'], 'verified ' + entry['verified_plan_sha256'] if entry['verified']
+                            else 'FAILED ' + entry['error']))
+    return 1 if failed else 0
 
 
 def command_bench(arguments):
@@ -465,7 +444,14 @@ def build_parser():
     run.set_defaults(handler=command_run)
     merge = commands.add_parser('merge', help='sum shard records per bit length')
     merge.add_argument('--completions', help='JSONL file (default bin/dual_lattice/completions.jsonl)')
+    merge.add_argument('--audits', help='plan audit JSONL (default plan_audits.jsonl beside the completions file)')
     merge.set_defaults(handler=command_merge)
+    audit = commands.add_parser('audit-plans', help='verify stored plans of earlier runs, append to a sidecar')
+    audit.add_argument('--hex-from', type=int, required=True)
+    audit.add_argument('--hex-to', type=int, required=True)
+    audit.add_argument('--plan-dir', help='plan directory (default bin/dual_lattice/run_plans/<hex>)')
+    audit.add_argument('--audits', help='sidecar JSONL (default bin/dual_lattice/plan_audits.jsonl)')
+    audit.set_defaults(handler=command_audit_plans)
     bench = commands.add_parser('bench', help='time his engine against the GPU on one hex length')
     bench.add_argument('--hex', type=int, required=True)
     bench.add_argument('--device', type=int)
