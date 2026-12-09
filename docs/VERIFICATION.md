@@ -132,6 +132,138 @@ Python big integers, including `2^256 - 1`. The C representation uses five
 base-`10^19` chunks and a 79-byte decimal buffer. See the experiment notes for
 commands and the optional bucket predicate's separate conservatism argument.
 
+## The dual-lattice port: parity, controls and plan verifier
+
+`src/tripal_dual_cpu.c`, `src/tripal_dual_cuda.cu` and `src/dual/` port the
+certified search of MuditAtrey's
+[palindromes-2-10-16](https://github.com/MuditAtrey/palindromes-2-10-16)
+(MIT, pinned at `c3e1f1a0b2fdf77c8972004fd220c7f4e1ccca21`) to C and CUDA. It
+is the certified configuration only: the 2-adic test, the dual-lattice window
+certificate at the shallowest levels that yield a window, and an exact leaf
+check, with no pruning decision that depends on floating point. His reach
+tables, lattice enumeration, Fourier certificate and Bloom filters are not
+ported. The lattice reduction that proposes the window multipliers stays in his
+engine; the port reads the windows from a plan file and the plan verifier below
+re-derives each one, so the soundness of a window never rests on the reduction.
+Credit for the method and the engine belongs to him. The soundness argument for
+the prunes is in the next section.
+
+**Parity with his engine.** The oracle for faithfulness is his own program: a
+copy of his engine, patched only to dump the windows it chose
+(`experiments/dual_lattice/reference_plan_dump.patch`; a test checks the patch
+leaves every count unchanged), run under WSL in his certified configuration
+(`TP_DUAL=1`, `--r5 0`, 2 threads, task cut 12). The port reads the same dumped
+plan, and `nodes`, `prunes`, `leaves` and `hits` must be equal per bit length.
+His published counts in `results/per_length.csv` are only a sanity reference,
+because another FLINT version may choose different multipliers.
+
+| Parity comparison | Scope | Result |
+|---|---|---|
+| CPU port vs his engine | every bit length of hex 1 to 30 (bit lengths 1 to 120) | equal |
+| CPU and GPU vs his engine | hex 64, 65 and 80, where dual levels exist | equal |
+| CPU vs his engine | the two low families (leading digits 1 and 3, where his engine builds no dual level) at hex 63 and 64 | equal |
+| CPU vs his engine | bit lengths 87 and 110, where an interval straddles a power of ten and the 2-adic test must keep the subtree | equal |
+| CPU vs his engine | other task cuts (his serial run, cut 20) | equal; his counts depend on the cut, so the port records it |
+| GPU vs his engine | hex 100 (all four bit lengths) and hex 104 | equal |
+| His engine (our build) vs his published rows | hex 116, 117 and 118 | equal node totals |
+| GPU vs his engine | hex 118 to 128 (bit lengths 469 to 512), per bit length | equal; see [RESULTS.md](RESULTS.md#growth-past-2472) |
+
+The comparison runs twice at every length: with the mod 11 sieve off on both
+sides, and with it on only at bit lengths whose range `[2^(B-1), 2^B)` holds no
+power of ten (see the note below). With `--no-prune`, leaves plus leaf-level prunes per bit
+length equal the closed-form count of bi-palindromes (the candidate counts in
+[RESULTS.md](RESULTS.md#candidate-counts-by-group)) for every B from 1 to 80.
+The GPU additionally gives the same counts as the CPU port under forced tiny
+buffers (overflow splitting and re-runs), a tiny node budget (resumption), other
+frontier depths and cuts, and three shards of hex 64 that sum to the whole.
+
+**Weak-palindrome controls.** `TP_WEAKPAL=J` in his engine and `--weak J` in the
+port replace the leaf and prune tests by "the last J decimal digits mirror the
+first J", which makes hits plentiful. For J from 3 to 9 at hex 20 to 24 the
+port finds exactly the same hit sets as his engine and as the port with
+`--no-prune`, so a prune never discarded a weak palindrome that the unpruned
+search found. These runs bite: the hit sets are non-empty. A regression test
+pins one weak palindrome whose handling depends on the mod 11 sieve (see the
+note below).
+
+**Planted controls.** `TP_OFFSET=c` in his engine and `--offset c` in the port
+search for N such that N + c is a decimal palindrome. Choosing a binary and hex
+palindrome N0 and a decimal palindrome P0 and setting c = P0 - N0 plants a
+solution. At hex 40 (bit length 159, a 49-digit plant) the CPU and GPU ports
+find it and their counts equal his engine's. At full size, a plant at hex 116
+(bit length 463, a 140-digit palindrome, dual levels active, seed 20261208) was
+the single hit reported by the GPU port, with all four bit lengths complete,
+in 116 s. That run was not repeated in his engine. This shows that the GPU
+pipeline can find a hit at a width where the certificate is active. It is a
+control of a shifted problem, not a find of the real one, and offset mode
+switches the mod 11 sieve off (as his engine does) and is outside the proof.
+
+**Plan verifier.** `python -B -m experiments.dual_lattice.verify_plan <plan>`
+rebuilds the orbit masks of the bit length from the definitions in
+`experiments/dual_lattice/orbits.py` (no code from his engine) and re-derives
+every window of the plan: the undecided orbits at each level, the centred
+residues `v = lambda * M mod 5^K`, `span = pos - neg < 5^K`, `negabs`, and the
+bounds `K <= 109` and at most 128 windows per level. It rejects tampered spans,
+tampered `negabs`, a wrong undecided count, an over-wide window and a missing
+`end`. The format is in `experiments/dual_lattice/plan_format.md`. Tests that
+need no engine include a brute-force check that every subset sum of a small
+synthetic plan lies inside its window. `run_lengths run` verifies every plan it
+reads before the search starts, runs the search from a private copy of the
+verified bytes, and records the plan hashes and the verifier commit
+(`plan_verified`, `verified_plan_sha256`) with each completion record; `merge`
+refuses records without them. For hex 118 to 128 every one of the 44 plans
+(8 levels, 149 to 257 windows each) also passed the verifier on its own.
+
+**Completion records.** A record is written only when the process exits 0 and
+all four bit lengths of the hex length print `complete=1`. It holds the counts,
+hits, cut, shard, plan hashes, binary hash and git commit. `merge` sums shards
+with Python integers, reports missing shards and rejects two records for one
+shard that disagree. Only these records count toward a bound.
+
+**Further audits.** Two independent checks of the search itself, which parity
+cannot give (a flaw shared with his engine would pass parity), are described in
+`experiments/dual_lattice/README.md`:
+
+- The *enumeration conservation audit* (`enumeration_audit.py`) requires that
+  every unpruned node at depth d has exactly its expected number of children at
+  depth d+1, on the CPU and the GPU, sharded and unsharded, across resumes and
+  buffer overflows, with order-independent fingerprints of the examined set.
+  Audit builds inject faults on purpose (a dropped frontier subtree, a subtree
+  run twice, a dropped resumed item, a skipped child, a subtree replaced by a
+  copy of another with balanced counts) and the audit catches each.
+- The *prune oracle* (`prune_oracle.py`, `oracle_sample_audit.py`) justifies
+  every pruned node it is shown with Python integers at full width, from the
+  specification in the next section and without importing search-side code.
+  It checks every prune exhaustively at small lengths, a seeded sample at the
+  full lengths, and brute-forces the pruned subtrees at small bit lengths.
+  An injected wrong prune is refused.
+
+Both passed at the lengths tried so far (full matrices at hex 1 to 30, 40 and
+64, smaller ones at 63, 65, 80 and 100, and no discrepancy in the existing search). The
+re-audit of hex 118 to 128 with both checks is pending; its outcome is recorded
+in [RESULTS.md](RESULTS.md#growth-past-2472), and no bound past 2^472 is claimed
+as final before it.
+
+**Mod 11 leaf sieve: a technical note.** A decimal palindrome with an even
+number of digits is divisible by 11, so both engines discard a completed number
+that is not divisible by 11 when its decimal length is even. The port takes the
+length from the number itself. His engine takes it from `dec_digits_of`, which
+returns the digit count of `2^(B-1)`; for a number one digit longer than that
+(possible only at bit lengths whose range holds a power of ten) the parity can
+differ, and his sieve then discards an odd-length number that the port sends on
+to the leaf check. The reproduction at hex 10 is in
+`experiments/dual_lattice/README.md`: with `TP_WEAKPAL=1` the number
+1030953209871 (`0xF00999900F`) is reported with `TP_NOMOD11=1` and not
+otherwise. The port keeps the true-length rule and a regression test pins that
+number. Consequences for the evidence: sieve-on parity is asserted only at bit
+lengths with no power of ten in range, and sieve-off parity at every length.
+At hex 118 to 128 the difference could not affect a count: the two sieves
+differ only on a completed number of odd true length, which the port sends to
+the leaf check, where it counts a prune unless it is a decimal palindrome and
+then a leaf and a hit. Every bit length at hex 118 to 128 ended with 0 leaves
+and 0 hits, so no completed number was affected, and the counts of the two
+engines are equal at every bit length.
+
 ## Soundness of the dual-lattice search prunes
 
 This section proves, from the definitions, that the certified configuration of
@@ -689,9 +821,23 @@ Coverage checks:
 
 ## Remaining limits
 
-- **No positive control.** No non-trivial hit exists to plant, so the full
-  pipeline has never produced a hit beyond the single digits, which bypass the
-  prefilter. The verify mode's end-digit check is the closest substitute.
+- **No positive control for the real problem.** No non-trivial hit exists, so
+  the enumeration programs have never produced a hit beyond the single digits,
+  which bypass the prefilter; the verify mode's end-digit check is the closest
+  substitute for them. The dual-lattice search has weak-palindrome and planted
+  offset controls (see its section above), which exercise a shifted problem,
+  not the real one.
+- **The dual-lattice port was exercised on one GPU.** All runs used the RTX 4090
+  (sm_89). The sm_75 build (RTX 2080 Ti) compiles but has never been run. The
+  reference comparisons used one FLINT build under WSL; another FLINT version
+  may pick different window multipliers, which changes counts but not
+  soundness, since every plan is re-verified.
+- **No direct comparison with the exact pruner.** The dual-lattice search was
+  not compared hit-for-hit with `experiments/exact_pruning_native.c` below
+  2^255; its orbit construction (`orbits.py`) is independent of both and is
+  checked against closed-form counts. The two searches count different
+  quantities (nodes and prunes of different trees), so only hit sets are
+  comparable.
 - **One machine.** CPU enumeration used clang 22 and `-march=native`; the
   GPU rerun used nvcc, and the exact searches used Python and clang. All ran
   on the same x86-64 machine. The C code uses `unsigned __int128`, inline
@@ -719,3 +865,19 @@ bin/tripal_wide verify 1 30   # the full verify run reported above, about 16 s o
 .\build_cuda.bat check       # GPU boundary and forced-splitting regressions on Windows
 python -B -m unittest experiments.test_exact_pruning experiments.test_exact_pruning_native
 ```
+
+Dual-lattice search (details and the audit commands in
+`experiments/dual_lattice/README.md`). The WSL reference build is needed for the
+parity, planted-control and plan-dumping tests, which launch it:
+
+```
+wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh   # his engine, pinned
+sh build.sh                                                               # also overwrites bin/tripal_dual_cpu
+.\build_cuda.bat                                                          # also overwrites bin\tripal_dual_cuda.exe
+sh build.sh audit; .\build_cuda.bat audit                                 # audit-only builds, production binaries untouched
+python -B -m unittest experiments.dual_lattice.test_parity_cpu            # parity and controls (WSL)
+python -B -m unittest experiments.dual_lattice.test_verify_plan           # plan verifier (PlanTests use WSL)
+python -B -m unittest experiments.dual_lattice.test_run_lengths           # records and merge
+python -B -m experiments.dual_lattice.verify_plan <plan file>
+```
+

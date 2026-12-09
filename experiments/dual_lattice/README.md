@@ -9,6 +9,19 @@ The reference engine is MuditAtrey's
 pinned at commit `c3e1f1a0b2fdf77c8972004fd220c7f4e1ccca21`. Credit for the
 algorithm and the engine belongs to him.
 
+## Scope
+
+Only his certified configuration is ported: `TP_DUAL=1`, `--r5 0`, and none of `TP_CVP`, `TP_SPEC`,
+`TP_DUAL_POOL`, `TP_BLOOM` or `TP_SIEVE`. That is the 2-adic test, the dual-lattice window certificate at the
+shallowest levels that yield a window, the mod 11 leaf sieve and an exact leaf check in bases 2, 10 and 16.
+The 5-adic reach tables, the lattice enumeration, the Fourier certificate and the Bloom filters are not ported.
+No pruning decision depends on floating point. His lattice reduction only proposes window multipliers; the plan
+format carries them, and `verify_plan.py` re-derives every window, so a window's soundness does not depend on the
+reduction. Values are 512 bits wide (hex lengths up to 128) and dual moduli are 5^K with K at most 109.
+Parity is against our build of his engine fed the same dumped plan; his published `results/per_length.csv` is a
+sanity reference only. The files under `src/dual/` and the two drivers carry an attribution comment naming
+the source functions in his `engine/src/search.c`.
+
 ## Build the reference engine (WSL)
 
 From the repository root:
@@ -126,7 +139,7 @@ a difference anywhere else, or with the sieve off, is an error. `counts_equal` t
 `run` has no default time cap and no length guard: runs over about 10 minutes, and all of hex 119 and above, wait
 for the owner to say the machine is quiet.
 
-### Measured speedup and projection
+### Measured speedup and growth
 
 `run_lengths bench` on this machine (RTX 4090; his engine under WSL with 32 threads, TP_DUAL=1, `--r5 0`; GPU at
 the default adaptive frontier; counts equal at all four bit lengths of each hex length; wall seconds of the whole
@@ -137,14 +150,18 @@ process, so the GPU figure includes plan loading):
 | 100 | 2.84, 2.66, 2.79, 2.61 | 2.18, 2.13, 2.18, 2.21 | 1.18x to 1.31x |
 | 104 | 17.98 | 15.54 | 1.16x |
 
-The GPU port is therefore about 1.2x his 32-thread engine, not the 3x, 10x or 30x guessed in the plan. The earlier
-8-thread calibration (hex 100 in 9.6 s) puts it near 4x against 8 threads. The Phase 1 projection (`measure_growth
-project`, base: his published 778.1 s at hex 118 on an M4, fitted ratio 3.70 per hex digit) at speedups 1 and 1.2
-gives central estimates of 0.80 h and 0.67 h at hex 119, 2.97 h and 2.47 h at hex 120, 11 h and 9.2 h at hex 121, and
-about 1e5 h and 9e4 h at hex 128 (low-to-high range roughly 7e3 to 1.4e6 h). The base is his M4, not this machine; his
-engine took 95 s at hex 116 here against 54 s published. Command:
-`python -B -m experiments.dual_lattice.measure_growth project --published <per_length.csv> --target 119 120 121 128
---speedups 1 1.2`.
+At the production lengths (hex 118 to 128, one run each, counts equal per bit length) the GPU port took 4511 s in
+total against 7700 s for his 32-thread engine, 1.7x overall; per length the ratio was 1.4x to 1.9x, and 2.1x at hex
+127, which may have carried other load. Against 8 threads the ratio is near 4x (hex 100: 9.6 s). The port is a
+modest speedup over his engine on this machine, not an order of magnitude. The per-length table, with node counts
+and seconds, is in [docs/RESULTS.md](../../docs/RESULTS.md#growth-past-2472).
+
+Growth with length was not monotone. Node totals for hex 118 to 128 are 52.5e9, 13.0e9, 25.3e9, 17.2e9, 52.1e9,
+67.9e9, 115.7e9, 125.4e9, 131.0e9, 130.4e9 and 93.8e9; the largest is about 10 times the smallest of hex 119 to 128,
+and no length took more than about 27 minutes of reference time or 13 minutes on the GPU. A forecast of about 3x per
+hex digit, fitted to his published M4 timings (hex 128 at about 9e4 hours), was wrong and is not used;
+`measure_growth.py` (`run` times his engine on a length, `project` extrapolates from his published rows) must not be
+read as a predictor. Cost at a new length is known only by running it.
 
 Planted control at hex 116 (B=463, offset planting as in `test_planted_offset`, seed 20261208): the GPU run reported
 the planted 140-digit palindrome as the one hit, complete=1 at all four bit lengths, in 116 s.

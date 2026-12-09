@@ -224,6 +224,15 @@ smallest, with no monotone trend, and no length cost more than about 27 minutes
 of reference time. The earlier projection of about 3x more work per additional hex
 length was far too pessimistic.
 
+### GPU speed relative to the reference engine
+
+The GPU time per length was 1.4 to 1.9 times shorter than the reference
+engine's 32-thread time (2.1 times at hex 127, which may have carried other load
+on the machine). Over the eleven lengths the reference engines took 7700.3 s
+and the GPU runs about 4511 s, a ratio of about 1.7. At hex 100 and 104, timed
+as whole processes, the ratio was 1.16 to 1.31. The port is a modest speedup,
+not an order of magnitude, and the speedup does not change the counts.
+
 ### Timing caveats
 
 - Reference times are 32 threads on a shared desktop, not an isolated machine.
@@ -251,6 +260,12 @@ records for all four bit lengths, with nodes, prunes and leaves identical per
 bit length to our build of the reference engine, 0 leaves and 0 hits, and every
 plan passed the independent verifier. The runs cover up to 2^512 pending the
 audit below, and 2^512 is not stated here as a final certified bound.
+
+Hex 119 to 128 (bit lengths 473 to 512) are new lengths, beyond the hex 118
+(2^472) end of his published results; hex 118 reproduces his published row. The
+combined range below 2^512 also rests on his published results for lengths below
+118, which this repository did not re-run beyond the parity checks in
+[VERIFICATION.md](VERIFICATION.md#the-dual-lattice-port-parity-controls-and-plan-verifier).
 
 The independent soundness audit (docs/VERIFICATION.md, section "Soundness of the
 dual-lattice search prunes") is still being applied to these lengths.

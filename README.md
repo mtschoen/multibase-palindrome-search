@@ -57,6 +57,22 @@ to 46 on one RTX 4090. The later exact-pruning bounds are listed above.
 
 Timings, counts and the exact commands are in [docs/RESULTS.md](docs/RESULTS.md).
 
+### Past 2^472: the dual-lattice search
+
+A separate search, a CUDA port of MuditAtrey's certified dual-lattice engine
+(see Method), covers longer lengths than the exact pruner above. His published
+results, from
+[palindromes-2-10-16](https://github.com/MuditAtrey/palindromes-2-10-16), stop at
+hex length 118 (2^472). The port reproduces his published hex-118 row and then
+searched hex lengths 119 to 128 (bit lengths 473 to 512), which are new lengths.
+For each of hex 118 to 128 the GPU search wrote explicit completion records for
+all four bit lengths, with nodes, prunes and leaves equal per bit length to our
+build of his engine, 0 leaves and 0 hits. The bound to 2^512 is pending the
+independent re-audit described in [docs/VERIFICATION.md](docs/VERIFICATION.md)
+and is not stated as final. It also rests on his published results for lengths
+below 118, which this repository did not re-run beyond parity checks. See
+[the measured growth](docs/RESULTS.md#growth-past-2472). Hits found: 0.
+
 ## Method
 
 A linear scan is hopeless past 2^40, so the programs generate only numbers that
@@ -90,7 +106,7 @@ with Regan's
 b = 1 gives leading digit 1, b = 2 gives 3, b = 3 gives 5 or 7, b = 4 gives 9
 or F.
 
-Five enumeration programs are included, in the order they were written:
+Seven search programs are included, in the order they were written:
 
 | Program | Approach | Range |
 |---|---|---|
@@ -99,9 +115,12 @@ Five enumeration programs are included, in the order they were written:
 | `src/tripal128.c` | orbit construction, 128-bit arithmetic | 128-bit values |
 | `src/tripal_wide.c` | orbit construction, 256-bit limbs, incremental residue | 256-bit values |
 | `src/tripal_cuda.cu` | the same construction on an NVIDIA GPU, two-stage device prefilter | 256-bit values |
+| `src/tripal_dual_cpu.c` | MuditAtrey's certified search: 2-adic test, dual-lattice certificate, exact leaf check; single-threaded reference | 512-bit values |
+| `src/tripal_dual_cuda.cu` | the same search on an NVIDIA GPU, one subtree per thread | 512-bit values, hex 118 to 128 run |
 
 The earlier programs are kept because they are independent implementations that
-the later ones were checked against. None of the hot paths use strings.
+the later ones were checked against (the two dual-lattice programs are checked
+against his engine instead). None of the hot paths use strings.
 
 The GPU version keeps one contiguous Gray-code slice per thread and tracks the
 value mod 10^9 incrementally. Its first stage compares the first three decimal
@@ -132,6 +151,33 @@ An optional [prefix-bucket variant](experiments/BUCKET-PRUNING.md) rejects more
 branches but was slower in the measured cases. The common-prefix method remains
 the default. No measured speedup is an asymptotic complexity theorem.
 
+### Dual-lattice certificate
+
+The dual-lattice search is the method and engine of MuditAtrey's
+[palindromes-2-10-16](https://github.com/MuditAtrey/palindromes-2-10-16) (MIT,
+pinned at commit `c3e1f1a0b2fdf77c8972004fd220c7f4e1ccca21`); the algorithm is
+his, and the programs `src/tripal_dual_cpu.c` and `src/tripal_dual_cuda.cu`
+are a port of his certified configuration. It also chooses mirrored hex digits
+from the outside in, and prunes a partial assignment in two ways. The 2-adic
+test is the one above: the decimal prefix shared by the node's interval fixes
+the decimal suffix, which must agree with the low binary bits the assignment
+fixes. The dual-lattice test works modulo `5^K`: the remaining free orbits
+contribute a subset sum of their masks, and for a well-chosen multiplier
+`lambda` every such sum, multiplied by `lambda` modulo `5^K`, lies in a window
+narrower than `5^K`. If the residue the node requires falls outside that window,
+no completion can match, and the whole subtree is discarded. The multipliers come from a lattice reduction, but a
+window is only used after an exact recomputation with integers shows that its
+span is below `5^K`, so no pruning decision depends on floating point or on
+trusting the reduction. A leaf is a completed number, checked exactly in all
+three bases.
+
+On the GPU the host expands each bit length to a frontier of independent
+subtrees; each GPU thread searches one subtree with an explicit stack, and a
+thread that exhausts its node budget hands unfinished work back to the host. A
+buffer overflow splits or re-runs a launch and never drops work. The programs
+read the windows from a plan file written by a patched copy of his engine
+(`experiments/dual_lattice/`), which an independent verifier re-derives.
+
 ## Verification
 
 Each layer was checked against an independent implementation, and the chain is
@@ -150,8 +196,16 @@ regression crosses `2^32` in the real kernel, and forced small buffers exercise
 the production chunk-splitting loop. The latest checks and measured coverage are
 recorded in [TEST-REPORT.md](TEST-REPORT.md).
 
-The main weakness is that no positive control exists: there is no known
-non-trivial hit to plant, so the pipeline has never been seen to find one.
+The dual-lattice programs are checked for exact node, prune, leaf and hit
+parity with MuditAtrey's engine, with weak-palindrome and planted-solution
+controls, with an independent verifier for every plan, and with a written
+soundness argument for each prune; independent audits of the enumeration and of
+individual prunes are described in the same document. The re-audit of hex 118
+to 128 is pending.
+
+The main weakness is that no true positive control exists: there is no known
+non-trivial hit, so no pipeline has been seen to find a real one. The
+dual-lattice search has planted controls on a shifted problem, which is weaker.
 
 ## Quick start
 
@@ -160,10 +214,10 @@ Windows and POSIX thread backends). The 128-bit and 256-bit programs use 128-bit
 division helpers from compiler-rt, hence the extra flag.
 
 ```
-sh build.sh         # builds bin/tripal, bin/tripal_hex, bin/tripal128, bin/tripal_wide
+sh build.sh         # builds bin/tripal, bin/tripal_hex, bin/tripal128, bin/tripal_wide, bin/tripal_dual_cpu
 sh build.sh check   # self-tests, cross-program agreement, verify mode to 24 hex digits
 make check          # same, for environments with make (untested here; mirrors build.sh)
-build_cuda.bat      # Windows: builds bin\tripal_cuda.exe with nvcc, locating MSVC if needed
+build_cuda.bat      # Windows: builds bin\tripal_cuda.exe and bin\tripal_dual_cuda.exe with nvcc, locating MSVC if needed
 .\build_cuda.bat check  # Windows PowerShell: build and run GPU counter/splitting regressions
 nvcc -O3 -arch=native -o bin/tripal_cuda src/tripal_cuda.cu    # elsewhere
 
@@ -176,6 +230,12 @@ bin/tripal_wide verify 1 28          # assert residue and prefilter consistency 
 bin/tripal_cuda 39 40                # GPU search, about 20 s per hex length at this size on a 4090
 bin/tripal_cuda all 1 20             # every candidate, for comparison with tripal_wide pairs
 bin/tripal_cuda stage1 1 30          # stage-1 survivors, classified on the host against exact digits
+
+wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh   # his engine, for plans and parity
+python -B -m experiments.dual_lattice.run_lengths run --hex-from 100 --hex-to 100 --dump-plans   # GPU, verified plans
+python -B -m experiments.dual_lattice.run_lengths merge          # per bit length totals of the completion records
+python -B -m experiments.dual_lattice.verify_plan <plan file>    # independent check of one plan
+python -B -m unittest experiments.dual_lattice.test_parity_cpu   # parity with his engine (uses WSL)
 
 python -B experiments/exact_pruning.py 1 32
 python -B -m unittest experiments.test_exact_pruning experiments.test_exact_pruning_native
@@ -205,6 +265,11 @@ Useful attacks, roughly in order of value:
 4. **Write an independent implementation** in another language and compare the
    `pairs` output for small hex lengths.
 5. **Extend the bound** and send the `done:` line with your hardware.
+6. **Audit the dual-lattice search.** Find a pruned subtree that holds a
+   palindrome, a window that is not valid, or a child the enumeration skipped
+   or visited twice; the specification and the checks are in
+   [docs/VERIFICATION.md](docs/VERIFICATION.md) and
+   [experiments/dual_lattice/README.md](experiments/dual_lattice/README.md).
 
 ## Where this could go
 
@@ -218,6 +283,7 @@ rigorous probability of existence. Only a global proof can settle nonexistence.
 - The Rest Is Science, [Is 100 Better Than 101?](https://www.youtube.com/watch?v=mvUSeUl29d0), the episode that prompted this.
 - Rick Regan, [In Search of Decimal/Binary/Hexadecimal Palindromes](https://www.exploringbinary.com/in-search-of-decimal-binary-hexadecimal-palindromes/), Exploring Binary, 2010.
 - Rick Regan, [The Structure of Binary/Hexadecimal Palindromes](https://www.exploringbinary.com/the-structure-of-binary-hexadecimal-palindromes/), Exploring Binary.
+- MuditAtrey, [palindromes-2-10-16](https://github.com/MuditAtrey/palindromes-2-10-16), a certified search for palindromes in bases 2, 10 and 16 (MIT); the dual-lattice method and engine ported here, pinned at commit `c3e1f1a0b2fdf77c8972004fd220c7f4e1ccca21`.
 - OEIS [A006995](https://oeis.org/A006995) binary palindromes, [A029730](https://oeis.org/A029730) hexadecimal palindromes, [A007632](https://oeis.org/A007632) palindromes in bases 2 and 10, [A319583](https://oeis.org/A319583) palindromes in bases 2, 4 and 16.
 - Edray Goins, [Palindromes in Different Bases: A Conjecture of J. Ernest Wilkins](https://arxiv.org/abs/0909.5452), Integers 9 (2009).
 - Attila Bérczes and Volker Ziegler, [On Simultaneous Palindromes](https://arxiv.org/abs/1403.0787), 2014.
