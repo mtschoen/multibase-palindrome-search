@@ -205,6 +205,17 @@
 - [ ] **Step 6: Planted control at full size** (owner-gated if over 10 minutes): Task 6's plant procedure at hex 116 with the dual certificate active; the GPU must report P0.
 - [ ] **Step 7: Commit.**
 
+### Task 10: Independent soundness audit (every candidate is checked)
+
+Owner request, 2026-12-09. Parity with the reference engine only proves the port is faithful; a logic flaw shared with the reference would pass it. This task checks, independently of his code, that every pruned subtree truly contains no hit and that every unpruned child is visited exactly once. It runs before Task 9, so the docs can describe it.
+
+- [ ] **Step 1: Written proof of the 2-adic test**, from the definitions (hex digits fixed at both ends, the decimal prefix they force, the low bits they force), not from his source. It states exactly when a node may be pruned, including straddling powers of ten and the leading-digit families. An independent reviewer checks it. Put it in `docs/VERIFICATION.md`.
+- [ ] **Step 2: Independent prune oracle in Python**, written from the Step 1 proof with Python integers. For every pruned node the native code reports in a sample, the oracle must justify the prune on its own, at full widths (bit lengths up to 512). Sample nodes from every depth and from hex 118 to 128, plus an exhaustive check of every pruned node at small lengths. Any prune the oracle cannot justify is a failure.
+- [ ] **Step 3: Enumeration conservation check.** Using per-depth node and prune counts, check that the visited children at depth d+1 equal exactly the expansion of every unpruned node at depth d, with forced orbits accounted for. Check this on both the CPU and the GPU, sharded and unsharded, and across resumes. The check has to show that no subtree is dropped or visited twice by frontier expansion, the cut, resumption, sharding or buffer overflow.
+- [ ] **Step 4: Fold plan verification into run_lengths**: `run` verifies every plan with `verify_plan` before using it, and a record names the verified plan hash.
+- [ ] **Step 5: Re-audit the certified lengths** (hex 118 and up) with Steps 2 to 4 and record the outcome next to each completion.
+- [ ] **Step 6: Commit.**
+
 ### Task 9: Documentation
 
 - [ ] **Step 1: Update docs** via the docs-update check: README (new program row in the program table, method paragraph on the dual certificate, credit to MuditAtrey with links), `docs/VERIFICATION.md` (parity, weak-palindrome and planted controls, plan verifier), `docs/ROADMAP.md` (section 1 and 2 now partly superseded), `TEST-REPORT.md` (new test commands), `AGENTS.md` (new test and build commands, WSL reference build).
