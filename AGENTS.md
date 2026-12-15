@@ -15,8 +15,9 @@
   the `PlanTests` and count-neutral classes in `test_verify_plan` launch the WSL
   reference engine; do not run them during a long search or audit.
 - `sh build.sh` and `.\build_cuda.bat` overwrite the production binaries
-  `bin/tripal_dual_cpu` and `bin\tripal_dual_cuda.exe` that produced the
-  completion records. For anything else use `sh build.sh audit` and
+  `bin/tripal_dual_cpu` (`.exe` on Windows) and `bin\tripal_dual_cuda.exe`. The
+  binaries that produced the hex 118 to 128 records are kept, unchanged, in
+  `bin/dual_lattice/preserved/`; never overwrite those. For anything else use `sh build.sh audit` and
   `.\build_cuda.bat audit`, which write only under `bin/dual_lattice/audit`.
 - Python coverage: `python -B -m coverage run --branch --source=experiments.exact_pruning -m unittest experiments.test_exact_pruning`.
   Put `COVERAGE_FILE` under ignored `bin/`. TEST-REPORT.md records the native

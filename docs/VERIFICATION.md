@@ -615,7 +615,13 @@ at depth `f`, each examined once by the loop at 107-117 with its own copy of
 means the expanded children are never leaves, so no hit is skipped at 110.
 The cut reset at 111 is the one at `search_cpu.c:215-218`. So the examined
 children above the frontier plus the subtrees of the frontier items are
-exactly the CPU tree.
+exactly the CPU tree. Since the proof commit, the child frame is zeroed before
+each `search_child` call, so frontier items are byte-deterministic; before,
+`reversed` (when `shared == 0`), `next_child`, `dual_active` and `dual_ok` held
+stale bytes that no decision read (`search_node_begin` sets the second and
+third, `reversed` is read only when `prefix > 0`, `dual_ok` only when the dual
+test is active). The CPU's and the kernel's `frames[]` keep a previous
+sibling's bytes in the same fields, harmlessly for the same reasons.
 
 **E4. Kernel and resume** (`tripal_dual_cuda.cu:75-133`). For a fresh item
 (`begun = 0`) the loop at 91-127 is the CPU loop of E2 with `base` in place
@@ -649,7 +655,10 @@ once.
 deterministic functions of the plan, the options and the binary. Shard `s`
 of `M` takes the frontier indices `i` with `i mod M = s` (253-255); these
 sets partition the indices, so if every shard computed the same frontier
-(Gap 3) the shards together run every frontier item exactly once. Only shard
+the shards together run every frontier item exactly once. Each length line
+names that frontier (`frontier_depth`, `frontier_total`, counted before the
+shard filter), and `merge` requires it equal across the shards of a group
+(Gap 3). Only shard
 0 credits the counts above the frontier (251).
 
 **E7. Lengths.** Each run covers `B = 4(L-1)+1 .. 4L`, the four families
@@ -700,28 +709,46 @@ the serial run.
    `decimal.h` (decimal conversion, `wide_to_decimal` for `D(W_d)`). The CIOS
    bound holds (first operand below `2^256`, second below `Q`, result below
    `2Q` before the final subtraction), and `tests/dual_core_test.c` compares
-   random products and 512-bit reductions at `K = 2, 13, 55, 109`, but
-   against a reference built from the same `wide.h`. Candidate search: the
-   Step 2 oracle recomputes every reported prune with Python integers; in
-   addition, a differential test of `residue_from_wide` against Python on
-   edge inputs (`2^512 - 1`, `k*Q`, `k*Q - 1`, high half all ones) for every
-   `K` in `2..109`.
-2. **C orbits are not compared mask by mask with `orbits.py`.** The binary's
-   `lo`, set masks and window masks come from `plan.c`. Agreement is implied
-   only indirectly (both verifiers reproduce the same `span` and `negabs`;
-   counts match the reference). These masks drive the enumeration itself
-   (`lo`, set masks, widths), not only the windows. Candidate search: dump
-   `plan.c`'s orbit masks, levels, viable digits and set masks for
-   `B = 1..512` and compare with `orbits.py` and Lemma A.
-3. **Shard records do not pin the frontier.** Completion records carry the
-   cut, binary hash, commit and plan hash (`completion_merge.py` requires
-   them equal across shards), but not `--frontier-depth`, the frontier size,
-   or the flags that change the tree above the frontier (`--no-prune`, and the
-   test-only `--weak` and `--offset`). A shard run by hand with a different
-   value of any of these would merge silently with a different partition.
-   `run_lengths.py` passes none of them, so its records are consistent. Candidate check: print
-   and record the frontier depth and subtree count per length, and require
-   equality in `completion_merge.py`.
+   random products and 512-bit reductions at `K = 2, 13, 55, 109` against a
+   reference built from the same `wide.h`. It also checks, for every `K` in
+   `2..109`, 9 reductions of 512-bit edge inputs (`2^512 - 1`, `k*Q`,
+   `k*Q - 1`, the high and the low half all ones, `Q - 1`, `Q`, `Q + 1`, 0)
+   and 5 products at the top of `[0, Q)` against residues Python computed
+   (`tests/montgomery_edges.fixture`, written by
+   `experiments/dual_lattice/montgomery_fixture.py`): 972 reductions and 540
+   products, all equal; a corrupted fixture line fails the test. The Step 2
+   oracle recomputes every sampled prune with Python integers. What remains is
+   that this is testing, not a proof.
+2. **C plan tables against independent values: closed.** The binary's `lo`,
+   set masks, widths and thresholds come from `plan.c` and
+   `search_tables_build`. `tests/plan_table_dump.c` (a test-only host program)
+   prints them for every `B` in `1..512`, and
+   `python -B -m experiments.dual_lattice.plan_table_check` compares each field
+   with values derived from `orbits.py` and `enumeration_tree.py` (two
+   constructions that share no code with `plan.c` or with each other) using
+   Python integers: status, `root_lo = F`, `root_hi = 2^B - 1`, every free
+   orbit's mask and level in order, per level `viable_count = 2^(f_d)`,
+   `width_digits = D(W_d)` and `threshold = 10^D(W_d) - W_d`, and per child
+   the digit, set mask, clear mask, `first_set` and `add11`. Result: 512 bit
+   lengths, 365,312 fields, 0 mismatches; one corrupted field of each kind is
+   caught (`test_plan_table_check`). The earlier, indirect evidence still
+   holds: at every audited length the conservation check matches the examined
+   children's `linear` fingerprints against subset sums of independently
+   derived masks (which validates the set masks and `lo` there), the oracle's
+   prefix check validates `W_d` at every sampled node, and the C loader and
+   the Python verifier both reproduce every plan's `span` and `negabs`.
+3. **Shard records pin the frontier: closed for records `run_lengths` writes.**
+   Every GPU length line prints `frontier_depth`, `frontier_total` (counted
+   before the shard filter) and `certified=1` exactly when pruning and the mod
+   11 sieve are on and neither `--weak` nor `--offset` is set (the CPU line
+   prints `cut`, the fixed frontier of its whole-tree search and `certified`).
+   `run_lengths.py` writes records only from `certified=1` lines and stores
+   both frontier fields; `completion_merge.py` requires the cut, binary,
+   commit, plan and the frontier to agree across every shard of a group with
+   `shard_total > 1`, and refuses a sharded record without the frontier
+   fields. Unsharded records are exempt (one record covers the whole tree);
+   the hex 118 to 128 records are unsharded and predate the fields. A record
+   written by hand outside `run_lengths.py` is not covered.
 4. **Lemma C case (ii) and prefix reuse.** The code treats
    `rho = 10^k - W_d` as "no carry", so its `p` can misdescribe exactly one
    integer of the interval, `hi_c = (q+1) * 10^k`. The prefix is applied to
@@ -737,16 +764,13 @@ the serial run.
 6. **Test-only modes are outside the proof.** `--weak` and `--offset` change
    the predicates (and offset mode disables the mod 11 sieve), and the audit
    binaries inject faults on purpose; nothing here covers them.
-7. **The CPU task counter can overflow, harmlessly.** `long tasks` in
-   `search_attempt` (`search_cpu.c:191`) is 32 bits on Windows. With cut `c`
-   at most `2 * 4^(c-1) = 2^(2c-1)` nodes reach the cut (level 0 has at most
-   2 children, other levels at most 4), so it cannot overflow for `c <= 15`;
-   the default cut is 12 (at most `2^23`). With `--cut 16` or more it could
-   pass `2^31 - 1`, which is undefined behaviour in C. Its only use is the
-   overflow flag that sets `complete` and triggers a retry; the attempt
-   searches the whole tree regardless, so no subtree depends on it. The GPU
-   path counts with `count_tasks`, which stops at `task_cap <= 2^30`
-   (`frontier.c:41`).
+7. **The CPU task counter: closed.** `search_attempt` (`search_cpu.c`) now
+   stops counting tasks at `task_cap + 1 <= 2^30 + 1`, so no cut (up to 64)
+   can overflow the 32-bit `long` on Windows; the overflow decision
+   (`tasks > task_cap`) is unchanged. Before, with `--cut 16` or more the
+   count could pass `2^31 - 1`; its only use was that flag, and the attempt
+   searches the whole tree regardless. The GPU path counts with `count_tasks`,
+   which stops at the same bound.
 
 ### Oracle specification
 
@@ -880,11 +904,13 @@ parity, planted-control and plan-dumping tests, which launch it:
 
 ```
 wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh   # his engine, pinned
-sh build.sh                                                               # also overwrites bin/tripal_dual_cpu
+sh build.sh                                                               # also overwrites bin/tripal_dual_cpu(.exe)
 .\build_cuda.bat                                                          # also overwrites bin\tripal_dual_cuda.exe
 sh build.sh audit; .\build_cuda.bat audit                                 # audit-only builds, production binaries untouched
 python -B -m unittest experiments.dual_lattice.test_parity_cpu            # parity and controls (WSL)
 python -B -m unittest experiments.dual_lattice.test_verify_plan           # plan verifier (PlanTests use WSL)
 python -B -m unittest experiments.dual_lattice.test_run_lengths           # records and merge
 python -B -m experiments.dual_lattice.verify_plan <plan file>
+python -B -m experiments.dual_lattice.plan_table_check                    # C plan tables vs Python, B = 1..512
+python -B -m experiments.dual_lattice.proof_checks 512 84                 # small integer proof checks
 ```

@@ -46,9 +46,12 @@ windows; counts are unchanged). See `plan_format.md`, and check a plan with
 `sh build.sh`; sources `src/tripal_dual_cpu.c` and `src/dual/`) runs the same
 search single-threaded and prints, per bit length,
 
-    length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=1
+    length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=1 cut=<c> frontier_depth=0
+           frontier_total=1 certified=<0|1>
 
-after one `HIT <decimal>` line per hit. Counts mirror his `hexdfs` in the
+after one `HIT <decimal>` line per hit (one line in the output; wrapped here). `certified=1` when pruning and the
+mod 11 sieve are on and neither `--weak` nor `--offset` is set; the CPU searches the whole tree from the root, so its
+frontier is fixed. On Windows the program is `bin/tripal_dual_cpu.exe`. Counts mirror his `hexdfs` in the
 certified configuration with `--threads 2` (task cut 12). `--cut 0` mirrors his
 single-threaded run, whose counts can differ: a task restarts without a shared
 decimal prefix, which switches the dual test off at the cut level. A length
@@ -78,8 +81,9 @@ The task cut is chosen on the host before the search, exactly as
 the cut depth is applied by the host or by the GPU, depending on whether the
 cut lies above the frontier. `--shard K/M` searches the frontier subtrees whose
 index is K mod M. Shard 0 also counts the nodes above the frontier, so the M
-shards sum to the whole length. The `length` line has the CPU format plus
-`cut=<c>` (and `shard=K/M`); HIT lines come in ascending order. `--weak`,
+shards sum to the whole length. The `length` line has the CPU format, with the frontier the shards partition
+(`frontier_depth=<d> frontier_total=<n>`, counted before the shard filter) and `shard=K/M` on a sharded run; HIT
+lines come in ascending order. `--weak`,
 `--offset`, `--no-prune`, `--no-mod11` and `--diagnostics` behave as on the
 CPU tool.
 
@@ -118,7 +122,8 @@ As a result, counts with the sieve on equal his only at bit lengths where
 `python -B -m experiments.dual_lattice.run_lengths run --hex-from A --hex-to B [--device N] [--shard K/M]
 [--plan-dir D] [--dump-plans]` runs `bin/tripal_dual_cuda` one hex length at a time. It appends one JSONL record per
 (bit length, shard) to `bin/dual_lattice/completions.jsonl` only when the process exited 0 and all four bit lengths
-of the hex length (4H-3 to 4H) printed `complete=1`. A record holds the counts, hits, cut, shard, the plan directory
+of the hex length (4H-3 to 4H) printed `complete=1` and `certified=1`. A record holds the counts, hits, cut, the
+frontier (`frontier_depth`, `frontier_total`), shard, the plan directory
 with a SHA-256 per plan file, the binary SHA-256 and the git commit (`+dirty` when tracked files are modified).
 Before the search starts, `run` reads every plan of the hex length once and verifies those bytes in-process with
 `verify_plan` (cached plans too); a missing or unsound plan means no search, no record and a non-zero exit. The search
@@ -137,7 +142,8 @@ experiments.dual_lattice.audit_tieout --hex-from A --hex-to B` ties the enumerat
 hex length to its completion records (plan hashes, production binary hash including the preserved copy under
 `bin/dual_lattice/preserved/`, and the production length lines) and exits non-zero on any gap.
 `merge` sums the shards of each bit length with Python integers and reports missing shards; two records for one
-shard with different counts, or shards that disagree on the cut, are an error. `bench --hex H` times his engine
+shard with different counts, shards that disagree on the cut, and the shards of a sharded group (`shard_total > 1`)
+that do not all name one frontier are an error (unsharded records need no frontier fields). `bench --hex H` times his engine
 (TP_DUAL=1, `--r5 0`, all cores) and the GPU (default adaptive frontier) on the same length, after dumping plans
 (not timed), and fails on any count mismatch. Timings are the production (sieve on) runs. When sieve-on counts
 differ at a bit length whose range holds a power of ten (the mod 11 sieve rule above), `bench` re-runs both sides with
