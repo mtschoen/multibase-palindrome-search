@@ -296,7 +296,7 @@ record or log. Hex 119 is from commit ad5f93f; the other ten lengths are from
 | 127 | pass | pass | 11997 | 23 | 130 | 131 |
 | 128 | pass | pass | 8810 | 23 | 124 | 125 |
 
-A node at depth d is sampled with probability 2^-s. Depths 1 to 8 (the dual
+A node at depth d is sampled with probability 2^-s. Depths 1 to 8 (the shallowest
 levels) were sampled at rate 1, that is every node there was checked
 (`s=0` in every tie-out line). The record lines are 1-based lines of
 `bin/dual_lattice/audit/enumeration_audits.jsonl`.
