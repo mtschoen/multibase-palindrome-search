@@ -240,9 +240,25 @@ cannot give (a flaw shared with his engine would pass parity), are described in
 
 Both passed at the lengths tried so far (full matrices at hex 1 to 30, 40 and
 64, smaller ones at 63, 65, 80 and 100, and no discrepancy in the existing search). The
-re-audit of hex 118 to 128 with both checks is pending; its outcome is recorded
-in [RESULTS.md](RESULTS.md#growth-past-2472), and no bound past 2^472 is claimed
-as final before it.
+re-audit of hex 118 to 128 with both checks passed for all eleven lengths; its
+outcome and reproduction commands are in
+[RESULTS.md](RESULTS.md#re-audit-of-hex-118-to-128), and no bound past 2^472 is
+claimed as final.
+
+Negative controls: the audit builds inject faults on purpose, and each fault is
+expected to be caught. Fault 3 (a dropped resumed item) fires only under the
+full audit matrix, which adds the tiny-buffer resume runs; the base matrix
+never resumes at hex 20, so under it the fault cannot fire and the control is
+logged as `negative_control_missed`.
+
+Each binary of record is preserved before any rebuild, in
+`bin/dual_lattice/preserved/` (ignored): `tripal_dual_cuda.exe` sha256
+38f92b8375f8609c2b02c55cc64ba7dc403c7709e27deaa0ae8ca9c44097cf2d and
+`tripal_dual_cpu.exe` sha256
+8dd68605b3dc378604aaade76a27b66030ffd7098ce4d33177d6ff84836d79a9. The audit
+records of the short-length regression runs (hex 20, 40, 64 and 100) cite
+regression binaries that later rebuilds replaced and that are no longer on
+disk; the records of hex 118 to 128 cite the preserved binaries.
 
 **Mod 11 leaf sieve: a technical note.** A decimal palindrome with an even
 number of digits is divisible by 11, so both engines discard a completed number
@@ -646,7 +662,9 @@ nothing from it is kept and the same items are run again: whole after the
 resume buffer grows (190-192, 201), or as two disjoint halves that partition
 the items (194-197), or alone after the hit buffer grows (199-201). Each
 item's computation depends only on the item, the plan and the tables, so a
-re-run repeats it. The driver loop (277-282) removes each batch from
+re-run repeats it. Determinism of a re-run is not what the accounting needs;
+it needs termination: a launch is credited only when no buffer overflowed, so
+a launch whose buffers grow is retried until one fits. The driver loop (277-282) removes each batch from
 `pending` before running it, and stops only when `pending` is empty, so every
 frontier item and every resumed item is run to a credited launch exactly
 once.
@@ -692,7 +710,10 @@ min(p, 3)`, reachable set enumerated, which every valid window
 under-approximates), enumerating every pruned subtree (1,174 2-adic and 1,449
 5-adic prunes): no pruned subtree held a decimal palindrome and no node hit
 the Lemma C equality case. The prefix-lemma run has 335 boundary-equality
-cases, every one with `hi` divisible by 10. The hit-set comparison with brute force is
+cases, every one with `hi` divisible by 10. The pruned-subtree check is vacuous for `B` in
+`5..84`: no integer there is a palindrome in all three bases, so a wrongly
+pruned subtree would hold none and the check cannot fail (the prefix-lemma
+check is the one that catches a mutation). The hit-set comparison with brute force is
 vacuous for `B >= 5`, where no integer is a palindrome in all three bases;
 only `B = 1..4` exercise the hit path (hits 1, 3, 5, 7, 9, found), and there
 the tree has a single level, so nothing is pruned. The independent review of

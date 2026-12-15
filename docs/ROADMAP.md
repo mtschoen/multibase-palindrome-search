@@ -7,8 +7,8 @@ pruning is now implemented and substantially reduces the work. See
 The problem remains open beyond the explicitly completed ranges.
 
 Update: the practical route past 2^255 is now a CUDA port of MuditAtrey's
-dual-lattice search, which searched hex lengths 118 to 128 (to 2^512, pending an
-independent re-audit); see [results](RESULTS.md#growth-past-2472) and
+dual-lattice search, which searched hex lengths 118 to 128 (to 2^512, with the independent
+re-audit passed); see [results](RESULTS.md#growth-past-2472) and
 [the port's verification](VERIFICATION.md#the-dual-lattice-port-parity-controls-and-plan-verifier).
 Sections 1 and 2 below describe the exact pruner and the meet-in-the-middle
 idea and are partly superseded by it; the exact pruner remains the independent
@@ -116,8 +116,18 @@ remain research tools, not a completed proof or a promise that a proof is close.
 
 ## 5. Open items for the dual-lattice search
 
-- Finish the independent re-audit of hex 118 to 128 and record the outcome in
-  [RESULTS.md](RESULTS.md); no bound past 2^472 is final before it.
+- Done: the independent re-audit of hex 118 to 128; the outcome is in
+  [RESULTS.md](RESULTS.md#re-audit-of-hex-118-to-128).
+- Deferred follow-ups from the re-audit review:
+  - `audit_tieout.py` should report a gap, not crash, when an audit record's
+    `sample_config` is null.
+  - Add a test with `--task-cap` that reaches the CPU overflow branch.
+  - Future audits should hash each raw output file, so the tie-out need not
+    trust the length-line files as they stand.
+  - Trim the header of `tripal_dual_cuda.cu` (505 lines, over the 500-line
+    soft limit).
+  - The extensionless `bin/tripal_dual_cpu` (sha256 ef8103b5..., ignored) is a
+    stale build that no record cites; remove it when no session needs it.
 - Close or accept the gaps listed in
   [VERIFICATION.md](VERIFICATION.md#gaps-and-assumptions), for example comparing
   the C orbit masks with `orbits.py` mask by mask, and recording the frontier

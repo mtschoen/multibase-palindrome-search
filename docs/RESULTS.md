@@ -258,8 +258,10 @@ verifier. Raw logs and completion records stay under ignored `bin/`.
 Claimed: for each of hex 118 to 128 the GPU search wrote explicit completion
 records for all four bit lengths, with nodes, prunes and leaves identical per
 bit length to our build of the reference engine, 0 leaves and 0 hits, and every
-plan passed the independent verifier. The runs cover up to 2^512 pending the
-audit below, and 2^512 is not stated here as a final certified bound.
+plan passed the independent verifier. The runs cover up to 2^512 and passed the
+re-audit below. 2^512 is not stated here as a final certified bound: the audits
+are sampled or structural checks, not a formal proof (see the gap list in
+[VERIFICATION.md](VERIFICATION.md#gaps-and-assumptions)).
 
 Hex 119 to 128 (bit lengths 473 to 512) are new lengths, beyond the hex 118
 (2^472) end of his published results; hex 118 reproduces his published row. The
@@ -268,8 +270,68 @@ combined range below 2^512 also rests on his published results for lengths below
 [VERIFICATION.md](VERIFICATION.md#the-dual-lattice-port-parity-controls-and-plan-verifier).
 
 The independent soundness audit (docs/VERIFICATION.md, section "Soundness of the
-dual-lattice search prunes") is still being applied to these lengths.
-<!-- AUDIT-OUTCOME: to be filled by the controller after the re-audit -->
+dual-lattice search prunes") was applied to these lengths; its outcome follows.
+
+### Re-audit of hex 118 to 128
+
+Every hex length from 118 to 128 (bit lengths 469 to 512, four per hex length)
+has one enumeration conservation audit and one prune-oracle sample audit, both
+on the production binaries of record. Each audit record has outcome `pass`, 0
+failures and is not a negative control; no `audit_mismatch` line appears in any
+record or log. Hex 119 is from commit ad5f93f; the other ten lengths are from
+52f4780. All pairs share one fault-free audit source (sha256 prefix
+55e8ab07961c0dda) and the production GPU binary 38f92b83...
+
+| hex | enumeration audit | oracle sample audit | sampled prunes checked | sample exponent s (depths 9 to 64) | enumeration record line | oracle record line |
+|---|---|---|---|---|---|---|
+| 118 | pass | pass | 10282 | 22 | 118 | 119 |
+| 119 | pass | pass | 9795 | 20 | 112 | 113 |
+| 120 | pass | pass | 9374 | 21 | 116 | 117 |
+| 121 | pass | pass | 12382 | 20 | 114 | 115 |
+| 122 | pass | pass | 9738 | 22 | 120 | 121 |
+| 123 | pass | pass | 12577 | 22 | 122 | 123 |
+| 124 | pass | pass | 11139 | 23 | 126 | 127 |
+| 125 | pass | pass | 11725 | 23 | 128 | 129 |
+| 126 | pass | pass | 12170 | 23 | 132 | 133 |
+| 127 | pass | pass | 11997 | 23 | 130 | 131 |
+| 128 | pass | pass | 8810 | 23 | 124 | 125 |
+
+A node at depth d is sampled with probability 2^-s. Depths 1 to 8 (the dual
+levels) were sampled at rate 1, that is every node there was checked
+(`s=0` in every tie-out line). The record lines are 1-based lines of
+`bin/dual_lattice/audit/enumeration_audits.jsonl`.
+
+Tie-out: `audit_tieout` ties each pair of audits to the completion records
+(plan hash, binary hash, and the production length lines in nodes, prunes,
+leaves, hits and cut at all four bit lengths). Result: 11 of 11 hex lengths
+pass, 0 gaps, 119989 sampled prunes checked in total. The tie-out reads the
+raw length-line files as they stand; the audit records do not hash them.
+
+Merge summary for hex 118 to 128: 44 bit lengths (469 to 512) complete, all
+`shards=1`, `cut=12`, total nodes over complete bit lengths 824201564484,
+0 hits, 0 leaves. Bit lengths 469 to 508 carry `verification=legacy-audit`
+(verifier commit 52f4780) and 509 to 512 carry `verification=in-run`.
+
+Each binary of record is preserved before any rebuild under
+`bin/dual_lattice/preserved/` (ignored): `tripal_dual_cuda.exe` sha256
+38f92b8375f8609c2b02c55cc64ba7dc403c7709e27deaa0ae8ca9c44097cf2d and
+`tripal_dual_cpu.exe` sha256
+8dd68605b3dc378604aaade76a27b66030ffd7098ce4d33177d6ff84836d79a9.
+
+Reproduction (read-only, seconds, from the repository root):
+
+```
+python -B -m experiments.dual_lattice.audit_tieout --hex-from 118 --hex-to 128
+python -B -m experiments.dual_lattice.run_lengths merge --hex-from 118 --hex-to 128
+```
+
+The first prints one line per hex length and the summary
+`tie-out: 11 of 11 hex lengths pass (hex 118..128); sampled prunes checked 119989; gaps 0`.
+The second prints one line per bit length and
+`total nodes over complete bit lengths: 824201564484`. The audits themselves
+are run with `experiments/dual_lattice/enumeration_audit.py` and
+`oracle_sample_audit.py` (see `experiments/dual_lattice/README.md`); their
+raw logs and records stay under ignored `bin/`.
 
 Leaves were 0 at every one of these lengths, so every branch ended in a prune
 and the result rests on the prune rules and the enumeration, which is what the

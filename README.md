@@ -67,9 +67,11 @@ hex length 118 (2^472). The port reproduces his published hex-118 row and then
 searched hex lengths 119 to 128 (bit lengths 473 to 512), which are new lengths.
 For each of hex 118 to 128 the GPU search wrote explicit completion records for
 all four bit lengths, with nodes, prunes and leaves equal per bit length to our
-build of his engine, 0 leaves and 0 hits. The bound to 2^512 is pending the
-independent re-audit described in [docs/VERIFICATION.md](docs/VERIFICATION.md)
-and is not stated as final. It also rests on his published results for lengths
+build of his engine, 0 leaves and 0 hits. The independent re-audit
+described in [docs/VERIFICATION.md](docs/VERIFICATION.md) passed for all eleven
+lengths (outcome in [docs/RESULTS.md](docs/RESULTS.md#re-audit-of-hex-118-to-128));
+the bound to 2^512 is not stated as final, since the audits are sampled or
+structural checks, not a formal proof. It also rests on his published results for lengths
 below 118, which this repository did not re-run beyond parity checks. See
 [the measured growth](docs/RESULTS.md#growth-past-2472). Hits found: 0.
 
@@ -201,7 +203,8 @@ parity with MuditAtrey's engine, with weak-palindrome and planted-solution
 controls, with an independent verifier for every plan, and with a written
 soundness argument for each prune; independent audits of the enumeration and of
 individual prunes are described in the same document. The re-audit of hex 118
-to 128 is pending.
+to 128 passed for all eleven lengths (11 of 11 tie-out, 0 gaps, 119989 sampled
+prunes checked); see [docs/RESULTS.md](docs/RESULTS.md#re-audit-of-hex-118-to-128).
 
 The main weakness is that no true positive control exists: there is no known
 non-trivial hit, so no pipeline has been seen to find a real one. The
