@@ -233,7 +233,8 @@ bin/tripal_cuda stage1 1 30          # stage-1 survivors, classified on the host
 
 wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh   # his engine, for plans and parity
 python -B -m experiments.dual_lattice.run_lengths run --hex-from 100 --hex-to 100 --dump-plans   # GPU, verified plans
-python -B -m experiments.dual_lattice.run_lengths merge          # per bit length totals of the completion records
+python -B -m experiments.dual_lattice.run_lengths merge --hex-from 118 --hex-to 128   # per bit length totals
+python -B -m experiments.dual_lattice.audit_tieout --hex-from 118 --hex-to 128       # audits tied to the records
 python -B -m experiments.dual_lattice.verify_plan <plan file>    # independent check of one plan
 python -B -m unittest experiments.dual_lattice.test_parity_cpu   # parity with his engine (uses WSL)
 

@@ -130,7 +130,12 @@ this check, `audit-plans --hex-from A --hex-to B [--plan-dir D]` verifies the st
 bit length to the sidecar `bin/dual_lattice/plan_audits.jsonl` (the original completion lines are never rewritten);
 `merge` accepts a legacy record only when a successful audit (naming its verifier and commit) hashed the same plan
 the record says it used. That is weaker, since the old hash was a pre-run snapshot, so `merge` prints per bit length
-`verification=in-run` or `verification=legacy-audit` and the verifier commits.
+`verification=in-run` or `verification=legacy-audit` and the verifier commits. `merge --hex-from A --hex-to B`
+restricts the summary to records of those hex lengths; the completions file also holds smoke records (hex 100) that
+predate plan verification, so production summaries name their range. `python -B -m
+experiments.dual_lattice.audit_tieout --hex-from A --hex-to B` ties the enumeration and oracle sample audits of each
+hex length to its completion records (plan hashes, production binary hash including the preserved copy under
+`bin/dual_lattice/preserved/`, and the production length lines) and exits non-zero on any gap.
 `merge` sums the shards of each bit length with Python integers and reports missing shards; two records for one
 shard with different counts, or shards that disagree on the cut, are an error. `bench --hex H` times his engine
 (TP_DUAL=1, `--r5 0`, all cores) and the GPU (default adaptive frontier) on the same length, after dumping plans
