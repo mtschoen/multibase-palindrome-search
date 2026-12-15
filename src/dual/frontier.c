@@ -113,6 +113,7 @@ int frontier_expand_audited(const length_plan *plan, const search_tables *tables
             search_node_begin(plan, tables, &frame, depth, &out->items[index].lo);
             for (int child = 0; child < plan->viable_count[depth]; child++) {
                 wide_t lo = out->items[index].lo;
+                memset(&child_frame, 0, sizeof child_frame);   /* byte-deterministic items: no stale sibling bytes */
                 const int status = search_child(plan, tables, &frame, depth, child, &lo, &child_frame, counters);
                 if (audit) search_audit_observe(audit, plan, tables, &frame, &child_frame, depth, child, &lo, status);
                 if (status != SEARCH_CHILD_DESCEND) continue;

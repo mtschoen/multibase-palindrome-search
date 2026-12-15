@@ -229,7 +229,7 @@ static int search_attempt(const length_plan *plan, const search_tables *tables, 
             chosen[depth] = child;
             depth++;
             if (depth == cut) {             /* a task: hexdfs_from restarts it with no shared prefix */
-                tasks++;
+                if (tasks <= task_cap) tasks++;     /* saturates at task_cap + 1: any cut up to 64 is safe */
                 frames[depth].prefix = 0;
             }
             search_node_begin(plan, tables, &frames[depth], depth, &lo);
