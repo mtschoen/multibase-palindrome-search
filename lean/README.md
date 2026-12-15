@@ -1,6 +1,6 @@
 # Lean 4 proof: no palindrome in bases 2, 10 and 16 in a range
 
-Milestone 1 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
+Milestones 1 and 2 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
 
 ```lean
 def IsBasePalindrome (b n : ℕ) : Prop := Nat.digits b n = (Nat.digits b n).reverse
@@ -10,52 +10,83 @@ def IsBasePalindrome (b n : ℕ) : Prop := Nat.digits b n = (Nat.digits b n).rev
 
 ## What is proved
 
-| Theorem | Statement | How |
+Every theorem below states `¬ (IsBasePalindrome 2 n ∧ IsBasePalindrome 10 n ∧ IsBasePalindrome 16 n)` for the
+range shown.
+
+| Theorem | Range | How |
 |---|---|---|
-| `TriPal.noTriPalindromeKernel` (Theorem A) | `16 ≤ n → n < 2^16 → ¬ (IsBasePalindrome 2 n ∧ IsBasePalindrome 10 n ∧ IsBasePalindrome 16 n)` | brute-force scan proved sound, evaluated by the kernel (`decide +kernel`) |
-| `TriPal.noTriPalindrome` (Theorem B) | the same for `16 ≤ n < 2^176` | pruned tree search proved sound; the one Boolean computation is `native_decide` |
-| `TriPal.searchBitLength_complete` | every positive tri-palindrome `n` is in `(searchBitLength (Nat.digits 2 n).length).hits` | kernel-checked proof, no computation |
-| `TriPal.treeReportsSmallHits`, `TriPal.smallTriPalindromesDetected`, `TriPal.scanBlockReports9` | positive controls: both checkers report 1, 3, 5, 7 and 9 | `decide +kernel` |
+| `TriPal.noTriPalindromeKernel` (A) | `16 ≤ n < 2^16` | brute-force scan proved sound, evaluated by the kernel (`decide +kernel`) |
+| `TriPal.noTriPalindrome` (B) | `16 ≤ n < 2^176` | checker version 1 (Rule 1), one `native_decide` |
+| `TriPal.noTriPalindromeHex24` (C) | `2^92 ≤ n < 2^96` | checker version 2 with Rule 2 and plans, one `native_decide` |
+| `TriPal.noTriPalindromeHex64` (C) | `2^252 ≤ n < 2^256` | same |
+| `TriPal.noTriPalindromeHex80` (C) | `2^316 ≤ n < 2^320` | same |
 
-Below 16 the tri-palindromes are 0 (empty digit list), 1, 3, 5, 7 and 9, which is why both ranges start at 16.
+Supporting theorems, all kernel-checked with no computation: `searchBitLength_complete` (version 1) and
+`searchParallel_complete` (version 2, for any plan and any split depth): every positive tri-palindrome `n` is among
+the hits at bit length `(Nat.digits 2 n).length`; `searchParallel_eq`: the task-parallel search returns the serial
+result. Positive controls (`decide +kernel`): both checkers and the scan report 1, 3, 5, 7 and 9.
 
-### Theorem B's checker (`TriPalChecker/Tree.lean`)
+Below 16 the tri-palindromes are 0 (empty digit list), 1, 3, 5, 7 and 9, which is why ranges start at 16.
+
+### Checker version 1 (`TriPalChecker/Tree.lean`, milestone 1)
 
 For each bit length `B` it searches hex palindromes from the outside in, one hex digit per level (the digit and its
 mirror copy). A child digit is examined only if the bits of its high copy are padding and zero, or equal their
 binary mirror (which lies in the new digit or the previous one), and at depth 0 only if the top bit is set. Non-leaf
 children are discarded by Rule 1 of docs/VERIFICATION.md (2-adic test on the shared decimal prefix of the child's
-interval); leaves by the full palindrome test (Rule 4). There is no Rule 2 (dual lattice) and no Rule 3 (mod 11).
+interval); leaves by the full palindrome test (Rule 4).
 
 The soundness proof (`TriPalProofs/TreeSound.lean`) follows the path of a tri-palindrome `n` through the tree: the
-node at depth `k` is `(n % 16^k, n / 16^(L-k))`, the viability filter and Rule 1 are necessary conditions that `n`
-satisfies, and the leaf is `n` itself. The only structural fact it needs is that every hex digit of a binary and hex
-palindrome is below `2^(4 - padding)` (`Candidate.hexDigit_lt`), which bounds the node interval. The checker's own
-choices (exponent search start and fuel, digit list fuel, the leaf pre-filter) are verified at run time or proved
-harmless; none of them is trusted.
+node at depth `k` is `(n % 16^k, n / 16^(L-k))`, the filters are necessary conditions that `n` satisfies, and the
+leaf is `n` itself. The only structural fact it needs is that every hex digit of a binary and hex palindrome is below
+`2^(4 - padding)` (`Candidate.hexDigit_lt`), which bounds the node interval.
+
+### Checker version 2 (`TriPalChecker/Search.lean`, milestone 2)
+
+The same tree, with:
+
+- per-bit-length tables (powers of 16, 10 and 2, middle widths, their digit counts, viable digits per depth and
+  previous digit);
+- the reversed decimal prefix carried from parent to child: `rev(q) = rev(q') + 10^p' * rev_j(q mod 10^j)` where
+  `q / 10^j = q'`, so only the child's new digits are reversed (`reversed_extend`);
+- Rule 2 (the 5^K window certificate). A plan gives, per node depth, an exponent `K` and multipliers `lambda`. The
+  checker builds the orbit masks of the deeper levels itself and computes each window's shift and bound from them
+  (`windowStats`); the plan's own `negabs` and `span` are not read. The proof shows the deep part of `n` is a subset
+  sum of those masks (`Candidate.deep_subsetSum`) and that any window computed this way bounds every subset sum
+  (`windowStats_bound`), so any plan, right or wrong, is sound; a wrong plan only loses pruning;
+- `searchParallel`: subtrees below a split depth run as `Task`s; `Task.spawn`, `Task.map` and `Task.bind` are
+  defined as their pure results, so `searchParallel_eq` is a plain proof.
+
+Its node and prune counts equal the C reference (`bin/tripal_dual_cpu --cut 0`) on every bit length checked (see
+the milestone 2 report), and without plans they equal version 1.
 
 ## Trusted base
 
-- The statement: `IsBasePalindrome` above and the theorem statements in `TriPalProofs/KernelTheorem.lean` and
-  `TriPalProofs/NativeTheorem.lean`.
+- The statement: `IsBasePalindrome` above and the theorem statements in `TriPalProofs/KernelTheorem.lean`,
+  `TriPalProofs/NativeTheorem.lean` and `TriPalProofs/Rule2Theorems.lean`.
 - Lean's kernel and the axioms `propext`, `Classical.choice`, `Quot.sound`.
-- For Theorem B only: the axiom `TriPal.noHitsBelow2Pow176._native.native_decide.ax_1_1 :
-  decide (TriPal.noHitsInBitLengths 5 172 = true) = true`, created by `native_decide`. Trusting it means trusting
-  the Lean compiler, the C toolchain, the runtime and GMP arithmetic, and the hardware for the 90 seconds of the
-  run. Theorem A, the soundness theorems and the controls do not depend on it.
+- For Theorems B and C only: one axiom per native theorem, created by `native_decide`, of the form
+  `TriPal.noHitsBelow2Pow176._native.native_decide.ax_1_1 : decide (TriPal.noHitsInBitLengths 5 172 = true) = true`.
+  Trusting it means trusting the Lean compiler, the C toolchain, the runtime (including its task scheduler for
+  version 2) and big-number arithmetic, and the hardware for the run. Theorem A, the soundness theorems and the
+  controls do not depend on any of them.
 
-Not trusted: the C and CUDA search code, the Python scripts, plan files, docs/VERIFICATION.md.
+Not trusted: the C and CUDA search code, the Python scripts, the plan files (`TriPalChecker/PlanData.lean`),
+docs/VERIFICATION.md.
 
-`native_decide` appears in exactly one theorem, `TriPal.noHitsBelow2Pow176` in `TriPalProofs/NativeTheorem.lean`.
+`native_decide` appears only in `TriPalProofs/NativeTheorem.lean` (`noHitsBelow2Pow176`) and
+`TriPalProofs/Rule2Theorems.lean` (`noHitsHex24`, `noHitsHex64`, `noHitsHex80`), each a separately labelled theorem.
 
 ## Layout
 
-- `TriPalChecker/` (library `TriPalChecker`, core Lean only, `precompileModules = true`): the executable checkers.
+- `TriPalChecker/` (library `TriPalChecker`, core Lean only, `precompileModules = true`): the executable checkers
+  (`Scan`, `Tree` = version 1, `Search` = version 2) and the generated `PlanData`.
 - `TriPalProofs/` (library `TriPalProofs`, Mathlib): specification, bridges to `Nat.digits`, soundness, theorems.
-- `Bench.lean` (`lake exe bench FIRST LAST`): runs the Theorem B checker compiled on one thread, prints per bit
-  length nodes and hits, then total nodes, elapsed time and nodes per second.
+- `Bench.lean` (`lake exe bench MODE ...`, modes documented in the file): version 1, version 2 serial or parallel,
+  and bounded subtree samples of one bit length.
 - `AxiomReport.lean`: `#print axioms` for the theorems above.
-- `cross_check_counts.py`: node counts of the same tree from the repository's Python orbit construction.
+- `cross_check_counts.py`: node counts of the Rule 1 tree from the repository's Python orbit construction.
+- `generate_plan_data.py`: writes `TriPalChecker/PlanData.lean` from plan files, recording their SHA-256.
 
 ## Build and check
 
@@ -64,23 +95,30 @@ Toolchain `leanprover/lean4:v4.37.0`, Mathlib `v4.37.0` (pinned in `lean-toolcha
 
 ```
 lake exe cache get            # Mathlib build cache; never build Mathlib from source
-lake build                    # checkers, bench, all proofs (about 2 minutes: Theorem A's kernel scan about
-                              # 1 minute, Theorem B's native run about 1.5 minutes)
+lake build                    # checkers, bench, all proofs (a few minutes; the native theorems run in parallel
+                              # where they can)
 lake env lean AxiomReport.lean
 ```
 
-Expected axiom output: `noTriPalindromeKernel`, `searchBitLength_complete` and `noHitsInBitLengths_sound` depend
-on `[propext, Classical.choice, Quot.sound]` only; `noTriPalindrome` additionally on
-`TriPal.noHitsBelow2Pow176._native.native_decide.ax_1_1`. Any `sorryAx` is a failure.
+Expected axiom output: the soundness theorems, `searchParallel_eq`, `noTriPalindromeKernel` and the controls depend
+on `[propext, Classical.choice, Quot.sound]` at most; each of `noTriPalindrome`, `noTriPalindromeHex24`,
+`noTriPalindromeHex64` and `noTriPalindromeHex80` additionally on exactly one `..._native.native_decide.ax_1_1`.
+Any `sorryAx` is a failure.
 
-Confinement check: `git grep -n "by native_decide" -- 'lean/*.lean'` must list only `TriPalProofs/NativeTheorem.lean`.
+Confinement check: `git grep -n "by native_decide" -- 'lean/*.lean'` must list only the four theorems named above.
 
-Node count cross-check (from the repository root; both print `bits B nodes N hits [...]` lines):
+Count cross-checks (`bin/` is the repository's ignored output directory; `PLANS` is a plan directory such as
+`bin/dual_lattice/parity_plans/80-80` of a checkout that has run the plan dumps):
 
 ```
-cd lean && lake exe bench 1 176 > ../bin/lean-bench.out && cd ..
-python -B lean/cross_check_counts.py 1 176 > bin/python-counts.out
+cd lean && lake exe bench v1 1 176 > ../bin/lean-v1.out && cd ..
+python -B lean/cross_check_counts.py 1 176 > bin/python-counts.out          # same per-bit-length counts
+cd lean && lake exe bench serial 317 320 PLANS > ../bin/lean-v2.out && cd ..
+bin/tripal_dual_cpu 80 80 --plan-dir PLANS --cut 0                          # same nodes and prunes
 ```
 
-For bits 1 to 176 the per-bit-length node counts and hits agree (11,665,080 nodes in total; hits only at bits 1 to
-4: 1, 3, 5, 7, 9).
+Regenerate the plan data with
+`python -B generate_plan_data.py planHex24=PLANS_20_24:93-96 planHex64=PLANS_64:253-256 planHex80=PLANS_80:317-320`.
+
+Throughput (`lake exe bench sample ...`) is much higher under Linux (WSL) than natively on Windows, because big-number
+allocation dominates; see the milestone 2 report.

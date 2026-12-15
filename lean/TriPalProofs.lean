@@ -6,3 +6,7 @@ import TriPalProofs.KernelTheorem
 import TriPalProofs.TreeSound
 import TriPalProofs.TreeControls
 import TriPalProofs.NativeTheorem
+import TriPalProofs.SearchFacts
+import TriPalProofs.SearchSound
+import TriPalProofs.SearchControls
+import TriPalProofs.Rule2Theorems
