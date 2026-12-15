@@ -28,7 +28,10 @@
  *   tripal_dual_cpu --build-identity   print `build source=<identity> fault=<n>` and exit (src/dual/audit.h)
  *
  * Output per bit length: HIT <decimal> lines, then
- *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1>
+ *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1> cut=<c> frontier_depth=0
+ *          frontier_total=1 certified=<0|1>
+ * cut is the task cut the counts used. The CPU searches the whole tree from the root, one subtree at depth 0 and
+ * never sharded, hence the fixed frontier fields; certified as in tripal_dual_cuda.
  * Exit status 0, or 2 on a usage, plan or incomplete-length error, or 3 when an audit run printed audit_mismatch.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -120,6 +123,7 @@ int main(int argc, char **argv)
     }
     if (audit_options_check(&audit_flags)) return usage();
     options.weak = (int)weak;
+    const int certified = options.prune_enabled && options.mod11_enabled && !options.weak && !options.offset_enabled;
     const int depth_stats_enabled = audit_flags.depth_stats, dump_nodes = audit_flags.dump_nodes;
     const sample_plan sample = audit_flags.sample;
     length_plan *plan = malloc(sizeof *plan);
@@ -144,9 +148,10 @@ int main(int argc, char **argv)
         hit_printer printer = {1, NULL, 0, 0};
         search_result result;
         search_length_audited(plan, tables, (int)cut, (int)task_cap, print_hit, &printer, &result, audit);
-        printf("length B=%d nodes=%llu prunes=%llu leaves=%llu hits=%s complete=%d\n", bits,
-               (unsigned long long)result.counters.nodes, (unsigned long long)result.counters.prunes,
-               (unsigned long long)result.counters.leaves, printer.list ? printer.list : "", result.complete);
+        printf("length B=%d nodes=%llu prunes=%llu leaves=%llu hits=%s complete=%d cut=%d frontier_depth=0 "
+               "frontier_total=1 certified=%d\n", bits, (unsigned long long)result.counters.nodes,
+               (unsigned long long)result.counters.prunes, (unsigned long long)result.counters.leaves,
+               printer.list ? printer.list : "", result.complete, result.cut_used, certified);
         if (diagnostics) printf("straddle B=%d nodes=%llu\n", bits, (unsigned long long)result.counters.straddle);
         if (audit) search_audit_print(stdout, plan, result.cut_used, &audit->stats);
         if (audit && dump_nodes) search_audit_print_samples(stdout, plan, &audit->stats, result.complete);

@@ -36,9 +36,10 @@ if [ "${1:-}" = "check-dual" ]; then
 fi
 
 DUAL_CPU_SOURCES="src/tripal_dual_cpu.c src/dual/search_cpu.c src/dual/plan.c src/dual/plan_load.c src/dual/audit.c"
+# Windows names the dual CPU program tripal_dual_cpu.exe, the path the audits and records cite
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SUFFIX=.exe ;; *) SUFFIX= ;; esac
 
 if [ "${1:-}" = "audit" ]; then
-    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SUFFIX=.exe ;; *) SUFFIX= ;; esac
     AUDIT="$BIN/dual_lattice/audit"
     mkdir -p "$AUDIT"
     # the exact sources compiled, hashed (experiments/dual_lattice/source_identity.py) and printed by --build-identity
@@ -61,8 +62,8 @@ fi
 "$CC" $CFLAGS -o "$BIN/tripal_hex" src/tripal_hex.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal128" src/tripal128.c
 "$CC" $CFLAGS $RTLIB -o "$BIN/tripal_wide" src/tripal_wide.c
-"$CC" $CFLAGS -o "$BIN/tripal_dual_cpu" $DUAL_CPU_SOURCES
-echo "built $BIN/tripal $BIN/tripal_hex $BIN/tripal128 $BIN/tripal_wide $BIN/tripal_dual_cpu"
+"$CC" $CFLAGS -o "$BIN/tripal_dual_cpu$SUFFIX" $DUAL_CPU_SOURCES
+echo "built $BIN/tripal $BIN/tripal_hex $BIN/tripal128 $BIN/tripal_wide $BIN/tripal_dual_cpu$SUFFIX"
 
 if [ "${1:-}" = "check" ]; then
     "$BIN/tripal128" selftest

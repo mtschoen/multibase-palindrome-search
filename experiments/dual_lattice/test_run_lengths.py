@@ -16,6 +16,7 @@ from unittest import mock
 
 from experiments.dual_lattice import plan_audit, run_lengths
 
+CERTIFIED_TAIL = ' frontier_depth=3 frontier_total=40 certified=1'
 FAKE_BINARY = textwrap.dedent('''
     import sys
     mode = sys.argv[1]
@@ -30,7 +31,8 @@ FAKE_BINARY = textwrap.dedent('''
         done = 0 if (mode == 'incomplete' and position == 3) else 1
         hits = '5,7' if position == 0 else ''
         suffix = ' shard=%s' % shard if shard else ''
-        print('length B=%d nodes=%d prunes=%d leaves=%d hits=%s complete=%d cut=12%s'
+        print('length B=%d nodes=%d prunes=%d leaves=%d hits=%s complete=%d cut=12'
+              ' frontier_depth=3 frontier_total=40 certified=1%s'
               % (bits, 10 + position, 5, 2, hits, done, suffix))
     sys.exit(1 if mode == 'killed' else 0)
 ''')
@@ -62,9 +64,10 @@ def fixed(command):
     return lambda plan_directory: command
 
 
-def record(bit_length, shard, total, nodes=10, cut=12, hits=(), plan='h'):
+def record(bit_length, shard, total, nodes=10, cut=12, hits=(), plan='h', frontier=(3, 40)):
     verified = {'verifier': plan_audit.VERIFIER_NAME, 'git_commit': 'abc123'}
-    return {'verified_plan_sha256': {str(bit_length): plan}, 'plan_sha256': {str(bit_length): plan},
+    return {'frontier_depth': frontier[0], 'frontier_total': frontier[1],
+            'verified_plan_sha256': {str(bit_length): plan}, 'plan_sha256': {str(bit_length): plan},
             'plan_verified': verified, 'hex_length': (bit_length + 3) // 4, 'bit_length': bit_length,
             'shard': shard, 'shard_total': total,
             'nodes': nodes, 'prunes': 1, 'leaves': 0, 'hits': [str(hit) for hit in hits], 'cut': cut}
@@ -96,7 +99,8 @@ class RunTests(unittest.TestCase):
 
     def test_exit_zero_with_missing_length_writes_no_record(self):
         # a truncated exit-0 output: hex 3 covers bit lengths 9..12, only two printed
-        command = [sys.executable, '-B', '-c', 'print("length B=9 nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12")']
+        command = [sys.executable, '-B', '-c',
+                   'print("length B=9 nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12%s")' % CERTIFIED_TAIL]
         with self.assertRaises(run_lengths.RunError):
             run_lengths.run_hex_length(fixed(command), 3, None, self.directory / 'plans', self.completions,
                                        self.directory / 'raw.txt', identity=FakeIdentity(), binary_path=self.script)
@@ -119,7 +123,8 @@ class RunTests(unittest.TestCase):
     def test_shard_mismatch_in_output_is_rejected(self):
         command = [sys.executable, '-B', '-c', textwrap.dedent('''
             for bits in range(9, 13):
-                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12 shard=0/3" % bits)
+                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12"
+                      " frontier_depth=3 frontier_total=40 certified=1 shard=0/3" % bits)
             ''')]
         with self.assertRaises(run_lengths.RunError):
             run_lengths.run_hex_length(fixed(command), 3, (1, 3), self.directory / 'plans', self.completions,
@@ -129,7 +134,8 @@ class RunTests(unittest.TestCase):
     def test_sharded_run_requires_shard_field(self):
         command = [sys.executable, '-B', '-c', textwrap.dedent('''
             for bits in range(9, 13):
-                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
+                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12"
+                      " frontier_depth=3 frontier_total=40 certified=1" % bits)
             ''')]
         with self.assertRaises(run_lengths.RunError):
             run_lengths.run_hex_length(fixed(command), 3, (1, 3), self.directory / 'plans', self.completions,
@@ -185,7 +191,8 @@ class RunTests(unittest.TestCase):
             with open(sys.argv[1] + '/10.plan', 'a') as plan:
                 plan.write('window 1 1 1\\n')
             for bits in range(9, 13):
-                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
+                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12"
+                      " frontier_depth=3 frontier_total=40 certified=1" % bits)
             ''')
         builder = lambda plan_directory: [sys.executable, '-B', '-c', script, str(plan_directory)]
         with self.assertRaisesRegex(run_lengths.RunError, 'B=10.*changed after verification'):
@@ -214,7 +221,8 @@ class RunTests(unittest.TestCase):
             with open(sys.argv[1], 'a') as plan:
                 plan.write('garbage\\n')
             for bits in range(9, 13):
-                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12" % bits)
+                print("length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12"
+                      " frontier_depth=3 frontier_total=40 certified=1" % bits)
             ''')
         builder = lambda plan_directory: [sys.executable, '-B', '-c', script, str(self.plans / '10.plan')]
         written = run_lengths.run_hex_length(builder, 3, None, self.plans, self.completions,

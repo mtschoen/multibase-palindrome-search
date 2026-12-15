@@ -15,7 +15,8 @@ Subcommands:
 
 A completion record is written only when every plan was verified (plan_audit.py, in-process, on the bytes that are
 hashed) before the search started, the process exited 0, the plans are byte-identical after the run, and every bit
-length of the hex length (4H-3 to 4H) printed a `length` line with complete=1. Counts are Python integers
+length of the hex length (4H-3 to 4H) printed a `length` line with complete=1 and certified=1. The record keeps the
+frontier (frontier_depth, frontier_total) that the shards of a sharded run partition. Counts are Python integers
 throughout; an aggregate can pass 64 bits.
 """
 
@@ -67,6 +68,9 @@ class LengthCounts:
     complete: bool
     cut: int = None
     shard: tuple = None
+    frontier_depth: int = None
+    frontier_total: int = None
+    certified: bool = False
 
 
 @dataclasses.dataclass
@@ -111,7 +115,9 @@ def parse_length_line(fields):
     return LengthCounts(
         int(values['B']), int(values['nodes']), int(values['prunes']), int(values['leaves']),
         tuple(int(hit) for hit in hit_text.split(',') if hit), values.get('complete') == '1',
-        int(values['cut']) if 'cut' in values else None, shard)
+        int(values['cut']) if 'cut' in values else None, shard,
+        int(values['frontier_depth']) if 'frontier_depth' in values else None,
+        int(values['frontier_total']) if 'frontier_total' in values else None, values.get('certified') == '1')
 
 
 def execute(command, raw_path, timeout, on_timeout=None):
@@ -204,6 +210,11 @@ def run_hex_length(command_builder, hex_length, shard, plan_directory, completio
     if missing or unexpected or incomplete:
         raise RunError('hex %d not complete: missing %s unexpected %s incomplete %s; no records written'
                        % (hex_length, missing, unexpected, incomplete))
+    uncertified = [bits for bits in expected if not lengths[bits].certified or lengths[bits].frontier_total is None
+                   or lengths[bits].frontier_depth is None]
+    if uncertified:
+        raise RunError('hex %d: bit lengths %s did not print certified=1 with their frontier; no records written'
+                       % (hex_length, uncertified))
     shard_key, shard_total = shard if shard is not None else (0, 1)
     for counts in lengths.values():
         if shard is not None and counts.shard != shard:
@@ -217,6 +228,7 @@ def run_hex_length(command_builder, hex_length, shard, plan_directory, completio
         records.append({'hex_length': hex_length, 'bit_length': bits, 'shard': shard_key,
                         'shard_total': shard_total, 'nodes': counts.nodes, 'prunes': counts.prunes,
                         'leaves': counts.leaves, 'hits': [str(hit) for hit in counts.hits], 'cut': counts.cut,
+                        'frontier_depth': counts.frontier_depth, 'frontier_total': counts.frontier_total,
                         **provenance})
     completions_path.parent.mkdir(parents=True, exist_ok=True)
     with open(completions_path, 'a', encoding='utf-8') as completions_file:

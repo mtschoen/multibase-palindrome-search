@@ -57,8 +57,10 @@ def plan_backing(entry, audits):
 
 def merge_records(records, audits=()):
     """Merge completion records into {bit_length: MergedLength}. Raises MergeError on contradictions, on a record
-    without a verified plan hash, and on shards of one bit length that used different plans."""
+    without a verified plan hash, on shards of one bit length that used different plans, and on the shards of a
+    sharded group (shard_total > 1) that do not all name one frontier (frontier_depth, frontier_total)."""
     shards = {}
+    frontiers = {}
     provenance = {}
     plans = {}
     kinds = {}
@@ -84,6 +86,7 @@ def merge_records(records, audits=()):
             raise MergeError('bit length %d shard %d/%d recorded twice with different counts: %s vs %s'
                              % (key[0], key[2], key[1], shards[key], signature))
         shards[key] = signature
+        frontiers[key] = (entry.get('frontier_depth'), entry.get('frontier_total'))
     groups = {}
     for (bits, total, shard), signature in shards.items():
         groups.setdefault((bits, total), {})[shard] = signature
@@ -92,6 +95,13 @@ def merge_records(records, audits=()):
         cuts = {signature[4] for signature in by_shard.values()}
         if len(cuts) > 1:
             raise MergeError('bit length %d: shards disagree on the cut: %s' % (bits, sorted(cuts, key=str)))
+        if total > 1:   # the shards partition one frontier; an unsharded record covers the whole tree regardless
+            shared = {frontiers[(bits, total, shard)] for shard in by_shard}
+            if any(None in frontier for frontier in shared):
+                raise MergeError('bit length %d: a sharded record does not name its frontier (frontier_depth, '
+                                 'frontier_total)' % bits)
+            if len(shared) > 1:
+                raise MergeError('bit length %d: shards built different frontiers: %s' % (bits, sorted(shared)))
         missing = [shard for shard in range(total) if shard not in by_shard]
         hits = sorted({int(hit) for signature in by_shard.values() for hit in signature[3]})
         candidate = MergedLength(bits, total, not missing, missing, sum(s[0] for s in by_shard.values()),

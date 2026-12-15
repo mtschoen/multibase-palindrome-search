@@ -24,8 +24,11 @@
  *   --node-budget N      children one thread examines per launch before it hands its stack back (default 65536)
  *
  * Output per bit length: HIT <decimal> lines (ascending), then
- *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1> cut=<c> [shard=K/M]
+ *   length B=<b> nodes=<n> prunes=<p> leaves=<l> hits=<comma list> complete=<0|1> cut=<c> frontier_depth=<d>
+ *          frontier_total=<n> certified=<0|1> [shard=K/M]
  * cut is the task cut the counts used (0: serial). complete=0 (no HIT lines) when even cut 1 exceeds the task cap.
+ * frontier_depth and frontier_total name the frontier the shards partition (total before the shard filter);
+ * certified=1 when pruning and the mod 11 sieve are on and neither --weak nor --offset is set.
  * Exit status 0, or 2 on a usage, plan or incomplete-length error, or 3 when an audit run printed audit_mismatch.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -443,6 +446,7 @@ int main(int argc, char **argv)
         } else return usage();
     }
     search.weak = (int)weak;
+    const int certified = search.prune_enabled && search.mod11_enabled && !search.weak && !search.offset_enabled;
     if (audit_options_check(&audit_flags)) return usage();
     if (audit_flags.depth_stats) search_audit_print_build(stdout);
     if (audit_flags.sample.enabled) sample_plan_print(stdout, &audit_flags.sample);
@@ -477,7 +481,8 @@ int main(int argc, char **argv)
         for (size_t index = 0; result.complete && index < result.hit_count; index++) {
             printf("%s%s", index ? "," : "", result.hits[index]);
         }
-        printf(" complete=%d cut=%d", result.complete, result.cut_used);
+        printf(" complete=%d cut=%d frontier_depth=%d frontier_total=%zu certified=%d", result.complete,
+               result.cut_used, result.frontier_depth, result.frontier_total, certified);
         if (options.shard_count > 1) printf(" shard=%d/%d", options.shard_index, options.shard_count);
         printf("\n");
         if (diagnostics) {

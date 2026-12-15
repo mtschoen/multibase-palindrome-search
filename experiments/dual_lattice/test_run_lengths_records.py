@@ -1,4 +1,5 @@
-"""Tests for the record path of run_lengths: the merge hex-range filter, the in-run verifier name, and the timeout.
+"""Tests for the record path of run_lengths: the merge hex-range filter, the in-run verifier name, the timeout, the
+certified flag and the frontier that the shards of a sharded group must share.
 
 The search engine is MuditAtrey's (https://github.com/MuditAtrey/palindromes-2-10-16, MIT); these tests use fake
 records and a fake command, never the real engine, and never assert on wall-clock time.
@@ -71,6 +72,55 @@ class InRunVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(run_lengths.MergeError, 'plan_verified marker naming the verifier'):
             run_lengths.merge_records([entry])
         self.assertTrue(run_lengths.merge_records([record(400, 0, 1)])[400].complete)
+
+
+class FrontierMergeTests(unittest.TestCase):
+    def test_sharded_records_must_name_one_frontier(self):
+        complete = run_lengths.merge_records([record(400, shard, 2) for shard in range(2)])
+        self.assertTrue(complete[400].complete)
+        with self.assertRaisesRegex(run_lengths.MergeError, 'different frontiers'):
+            run_lengths.merge_records([record(400, 0, 2), record(400, 1, 2, frontier=(4, 40))])
+        with self.assertRaisesRegex(run_lengths.MergeError, 'different frontiers'):
+            run_lengths.merge_records([record(400, 0, 2), record(400, 1, 2, frontier=(3, 41))])
+        for missing in ('frontier_depth', 'frontier_total'):
+            bare = record(400, 1, 2)
+            del bare[missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(run_lengths.MergeError, 'name its frontier'):
+                run_lengths.merge_records([record(400, 0, 2), bare])
+
+    def test_unsharded_record_without_a_frontier_still_merges(self):
+        legacy = record(400, 0, 1)
+        del legacy['frontier_depth'], legacy['frontier_total']
+        self.assertTrue(run_lengths.merge_records([legacy])[400].complete)
+
+
+class CertifiedRunTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.directory, ignore_errors=True))
+        self.plans = self.directory / 'plans'
+        write_plans(self.plans)
+        self.completions = self.directory / 'completions.jsonl'
+
+    def run_lines(self, tail):
+        line = 'length B=%d nodes=1 prunes=1 leaves=0 hits= complete=1 cut=12' + tail
+        script = 'for bits in range(9, 13): print(%r %% bits)' % line
+        return run_lengths.run_hex_length(fixed([sys.executable, '-B', '-c', script]), 3, None, self.plans,
+                                          self.completions, self.directory / 'raw.txt', identity=FakeIdentity(),
+                                          binary_path=self.directory / 'unused')
+
+    def test_uncertified_or_frontierless_lines_write_no_record(self):
+        for tail in ('', ' frontier_depth=3 frontier_total=40 certified=0', ' frontier_depth=3 certified=1',
+                     ' frontier_total=40 certified=1'):
+            with self.subTest(tail=tail), self.assertRaisesRegex(run_lengths.RunError, 'certified=1'):
+                self.run_lines(tail)
+            self.assertFalse(self.completions.exists())
+
+    def test_records_keep_the_frontier(self):
+        written = self.run_lines(' frontier_depth=7 frontier_total=1234 certified=1')
+        self.assertEqual({(entry['frontier_depth'], entry['frontier_total']) for entry in written}, {(7, 1234)})
+        stored = [json.loads(line) for line in self.completions.read_text().splitlines()]
+        self.assertEqual(stored, written)
 
 
 class TimeoutTests(unittest.TestCase):

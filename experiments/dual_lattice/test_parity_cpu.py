@@ -189,6 +189,38 @@ class StandaloneTests(unittest.TestCase):
                 self.assertIn('plan', process.stderr)
 
 
+    def test_length_lines_state_certification_and_frontier(self):
+        self.check_certification(OUR_BINARY)
+
+    @unittest.skipUnless(GPU_BINARY.exists(), 'GPU driver not built (build_cuda.bat)')
+    def test_gpu_length_lines_state_certification_and_frontier(self):
+        self.check_certification(GPU_BINARY)
+        # every shard of a split names the frontier of the whole length (total before the shard filter)
+        runs = [length_values(14, 14, '--no-prune', *(('--shard', shard) if shard else ()), binary=GPU_BINARY)
+                for shard in (None, '0/3', '1/3', '2/3')]
+        for bits in range(53, 57):
+            frontiers = {(run[bits]['frontier_depth'], run[bits]['frontier_total']) for run in runs}
+            self.assertEqual(len(frontiers), 1, (bits, frontiers))
+            self.assertGreater(int(frontiers.pop()[1]), 0)
+
+    def check_certification(self, binary):
+        for arguments, certified in (((), '1'), (('--no-prune',), '0'), (('--no-mod11',), '0'),
+                                     (('--weak', 3), '0'), (('--offset', 5), '0')):
+            with self.subTest(binary=binary.name, arguments=arguments):
+                lines = length_values(1, 8, *arguments, binary=binary)
+                self.assertEqual(sorted(lines), list(range(1, 33)))
+                for values in lines.values():
+                    self.assertEqual(values['certified'], certified)
+                    self.assertTrue(all(key in values for key in ('cut', 'frontier_depth', 'frontier_total')))
+
+
+def length_values(hex_from, hex_to, *arguments, binary=OUR_BINARY):
+    """{B: {field: text}} of the length lines of one run."""
+    lines = [line.split() for line in run_ours(hex_from, hex_to, *arguments, binary=binary).stdout.splitlines()]
+    return {int(values['B']): values for values in
+            (dict(field.split('=', 1) for field in fields[1:]) for fields in lines if fields and fields[0] == 'length')}
+
+
 @unittest.skipUnless(PATCHED_BINARY.exists(), 'patched reference build not present')
 class ParityTests(unittest.TestCase):
     def assert_parity(self, hex_from, hex_to, bit_lengths=None, environment=(), arguments=(), threads=2, cut=None,
