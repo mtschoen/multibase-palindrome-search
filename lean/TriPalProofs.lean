@@ -1,0 +1,8 @@
+import TriPalProofs.Spec
+import TriPalProofs.DigitsBridge
+import TriPalProofs.DigitFacts
+import TriPalProofs.ScanSound
+import TriPalProofs.KernelTheorem
+import TriPalProofs.TreeSound
+import TriPalProofs.TreeControls
+import TriPalProofs.NativeTheorem

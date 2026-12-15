@@ -10,3 +10,6 @@ bin/
 # run logs and raw output stay out of the repository; results are recorded as counts in docs/RESULTS.md
 *.log
 *.txt
+
+# Lean build outputs
+lean/.lake/

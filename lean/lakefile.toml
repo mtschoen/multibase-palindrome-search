@@ -1,0 +1,22 @@
+name = "tripal"
+version = "0.1.0"
+defaultTargets = ["TriPalChecker", "TriPalProofs", "bench"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4.git"
+rev = "v4.37.0"
+
+# Executable checker: core Lean only, no Mathlib, precompiled so that
+# native_decide and the benchmark run compiled code.
+[[lean_lib]]
+name = "TriPalChecker"
+precompileModules = true
+
+# Specification and soundness proofs (Mathlib).
+[[lean_lib]]
+name = "TriPalProofs"
+
+[[lean_exe]]
+name = "bench"
+root = "Bench"
