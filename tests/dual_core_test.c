@@ -3,9 +3,12 @@
  * expected value here is computed by a different route (schoolbook multiply
  * with bitwise long division, string doubling, closed forms).
  *
- * Usage: dual_core_test <plan_directory> <scratch_directory>
+ * Usage: dual_core_test <plan_directory> <scratch_directory> [montgomery_fixture]
  * plan_directory holds <bits>.plan files from the patched reference engine
  * (see experiments/dual_lattice/plan_format.md); the run fails if none exist.
+ * montgomery_fixture (default tests/montgomery_edges.fixture, relative to the
+ * working directory) holds edge residues for every K in 2..109 that Python
+ * computed (experiments/dual_lattice/montgomery_fixture.py).
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS 1   /* Windows CRT: plain fopen/strcpy are fine here */
@@ -17,7 +20,7 @@
 #include "../src/dual/plan.h"
 
 static int failures = 0;
-static const char *plan_directory, *scratch_directory;
+static const char *plan_directory, *scratch_directory, *montgomery_fixture = "tests/montgomery_edges.fixture";
 
 #define CHECK(condition, ...)                                                   \
     do {                                                                        \
@@ -145,6 +148,84 @@ static void test_montgomery_matches_naive(void)
     }
     montgomery_context context;
     CHECK(montgomery_init(&context, 0) != 0 && montgomery_init(&context, 110) != 0, "exponent range");
+}
+
+/* Parses lowercase hex (no prefix) into a wide value; returns 0, or 1 when it is not hex or exceeds 512 bits. */
+static int wide_from_hex(wide_t *value, const char *text)
+{
+    const size_t length = strlen(text);
+    wide_zero(value);
+    if (length == 0 || length > DUAL_MAX_BITS / 4) return 1;
+    for (size_t index = 0; index < length; index++) {
+        const char character = text[length - 1 - index];
+        uint32_t nibble;
+        if (character >= '0' && character <= '9') nibble = (uint32_t)(character - '0');
+        else if (character >= 'a' && character <= 'f') nibble = (uint32_t)(character - 'a' + 10);
+        else return 1;
+        value->limb[index / 8] |= nibble << (4 * (index % 8));
+    }
+    return 0;
+}
+
+static residue_t residue_of_wide(const wide_t *wide)
+{
+    residue_t residue;
+    for (int index = 0; index < DUAL_RESIDUE_LIMBS; index++) residue.limb[index] = wide->limb[index];
+    return residue;
+}
+
+/* Every K in 2..109 on the edge inputs of the Python fixture: 512-bit reductions (2^512 - 1, kQ, kQ - 1, high
+ * half all ones, ...) and products of plain residues at the top of [0, Q). */
+static void test_montgomery_edge_fixture(void)
+{
+    char kind[16], first[160], second[160], third[160];
+    char line[700];
+    int reductions = 0, products = 0, exponents_seen[DUAL_MAX_EXPONENT + 1] = {0};
+    printf("montgomery_edge_fixture\n");
+    FILE *fixture = fopen(montgomery_fixture, "r");
+    CHECK(fixture != NULL, "fixture %s missing", montgomery_fixture);
+    if (!fixture) return;
+    while (fgets(line, sizeof line, fixture)) {
+        int exponent;
+        if (line[0] == '#' || line[0] == '\n') continue;
+        const int fields = sscanf(line, "%15s %d %159s %159s %159s", kind, &exponent, first, second, third);
+        montgomery_context context;
+        if (fields < 4 || exponent < 2 || exponent > DUAL_MAX_EXPONENT || montgomery_init(&context, exponent)) {
+            CHECK(0, "malformed fixture line %s", line);
+            continue;
+        }
+        exponents_seen[exponent] = 1;
+        wide_t left, right, expected;
+        if (!strcmp(kind, "reduce") && fields == 4) {
+            CHECK(!wide_from_hex(&left, first) && !wide_from_hex(&expected, second), "hex in %s", line);
+            const residue_t form = residue_from_wide(&context, &left);
+            const residue_t plain = residue_to_plain(&context, &form);
+            const wide_t actual = wide_of_residue(&plain);
+            const residue_t expected_residue = residue_of_wide(&expected);
+            const residue_t expected_form = residue_from_plain(&context, &expected_residue);
+            CHECK(wide_compare(&actual, &expected) == 0 && residue_compare(&form, &expected_form) == 0,
+                  "K=%d reduce %s", exponent, first);
+            reductions++;
+        } else if (!strcmp(kind, "multiply") && fields == 5) {
+            CHECK(!wide_from_hex(&left, first) && !wide_from_hex(&right, second) && !wide_from_hex(&expected, third),
+                  "hex in %s", line);
+            const residue_t left_plain = residue_of_wide(&left), right_plain = residue_of_wide(&right);
+            const residue_t left_form = residue_from_plain(&context, &left_plain);
+            const residue_t right_form = residue_from_plain(&context, &right_plain);
+            const residue_t product_form = montgomery_multiply(&context, &left_form, &right_form);
+            const residue_t plain = residue_to_plain(&context, &product_form);
+            const wide_t actual = wide_of_residue(&plain);
+            CHECK(wide_compare(&actual, &expected) == 0, "K=%d multiply %s %s", exponent, first, second);
+            products++;
+        } else {
+            CHECK(0, "unknown fixture line %s", line);
+        }
+    }
+    fclose(fixture);
+    int covered = 0;
+    for (int exponent = 2; exponent <= DUAL_MAX_EXPONENT; exponent++) covered += exponents_seen[exponent];
+    CHECK(covered == DUAL_MAX_EXPONENT - 1, "fixture covers %d exponents", covered);
+    printf("  %d reductions and %d products over %d exponents\n", reductions, products, covered);
 }
 
 /* Decimal string of a value by repeated doubling of a digit array (independent of wide_to_decimal). */
@@ -353,13 +434,15 @@ static void test_load_dual(void)
 
 int main(int argument_count, char **arguments)
 {
-    if (argument_count != 3) {
-        fprintf(stderr, "usage: %s <plan_directory> <scratch_directory>\n", arguments[0]);
+    if (argument_count != 3 && argument_count != 4) {
+        fprintf(stderr, "usage: %s <plan_directory> <scratch_directory> [montgomery_fixture]\n", arguments[0]);
         return 2;
     }
     plan_directory = arguments[1];
     scratch_directory = arguments[2];
+    if (argument_count == 4) montgomery_fixture = arguments[3];
     test_montgomery_matches_naive();
+    test_montgomery_edge_fixture();
     test_decimal_round_trip();
     test_free_orbits_match_closed_form();
     test_load_dual();
