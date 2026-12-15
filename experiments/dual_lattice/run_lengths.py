@@ -8,7 +8,8 @@ benchmark, his engine; it adds no search logic.
 Subcommands:
   run     run hex lengths on the GPU and append one JSONL completion record per (bit length, shard)
   merge   report, per bit length, whether all shards are complete, with counts summed as Python integers; refuses
-          records without a verified plan hash and shards of one bit length whose plan hashes differ
+          records without a verified plan hash and shards of one bit length whose plan hashes differ;
+          --hex-from/--hex-to restrict it to a range of hex lengths
   audit-plans  verify the stored plans of earlier runs and append the outcome to a sidecar (plan_audits.jsonl)
   bench   time his engine (all cores) against the GPU on one hex length and print the speedup
 
@@ -367,10 +368,16 @@ def read_optional_records(path):
     return read_records_text(path.read_text(encoding='utf-8')) if path.exists() else []
 
 
+def in_hex_range(entry, hex_from, hex_to):
+    """True when the record's hex length lies in [hex_from, hex_to]; a missing bound does not restrict."""
+    return (hex_from is None or entry['hex_length'] >= hex_from) and (hex_to is None or entry['hex_length'] <= hex_to)
+
+
 def command_merge(arguments):
     path = pathlib.Path(arguments.completions) if arguments.completions else COMPLETIONS_PATH
     audits_path = pathlib.Path(arguments.audits) if arguments.audits else path.with_name(PLAN_AUDITS_PATH.name)
-    records = read_records_text(path.read_text(encoding='utf-8'))
+    records = [entry for entry in read_records_text(path.read_text(encoding='utf-8'))
+               if in_hex_range(entry, arguments.hex_from, arguments.hex_to)]
     try:
         merged = merge_records(records, read_optional_records(audits_path))
     except MergeError as error:
@@ -452,6 +459,8 @@ def build_parser():
     merge = commands.add_parser('merge', help='sum shard records per bit length')
     merge.add_argument('--completions', help='JSONL file (default bin/dual_lattice/completions.jsonl)')
     merge.add_argument('--audits', help='plan audit JSONL (default plan_audits.jsonl beside the completions file)')
+    merge.add_argument('--hex-from', type=int, help='merge only records of hex lengths from this one')
+    merge.add_argument('--hex-to', type=int, help='merge only records of hex lengths up to this one')
     merge.set_defaults(handler=command_merge)
     audit = commands.add_parser('audit-plans', help='verify stored plans of earlier runs, append to a sidecar')
     audit.add_argument('--hex-from', type=int, required=True)

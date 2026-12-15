@@ -39,9 +39,9 @@ def plan_backing(entry, audits):
     own = (entry.get('verified_plan_sha256') or {}).get(bits)
     if own:
         marker = entry.get('plan_verified') or {}
-        if not marker.get('verifier') or not marker.get('git_commit'):
+        if marker.get('verifier') != plan_audit.VERIFIER_NAME or not marker.get('git_commit'):
             raise MergeError('bit length %s: record has a verified hash but no plan_verified marker naming the '
-                             'verifier and commit' % bits)
+                             'verifier %s and a commit' % (bits, plan_audit.VERIFIER_NAME))
         if own != recorded:
             raise MergeError('bit length %s: verified_plan_sha256 %s differs from plan_sha256 %s'
                              % (bits, own, recorded))
