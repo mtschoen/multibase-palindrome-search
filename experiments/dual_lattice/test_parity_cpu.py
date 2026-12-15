@@ -41,7 +41,7 @@ GPU_BINARY = REPOSITORY_ROOT / 'bin' / ('tripal_dual_cuda' + EXECUTABLE_SUFFIX)
 OUR_SOURCES = ['src/tripal_dual_cpu.c', 'src/dual/search_cpu.c', 'src/dual/plan.c', 'src/dual/plan_load.c',
                'src/dual/audit.c']
 PLAN_ROOT = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'parity_plans'
-WSL_DISTRIBUTION = 'Ubuntu-24.04'
+WSL_DISTRIBUTION = measure_growth.WSL_DISTRIBUTION
 # A hang guard, never an assertion about execution speed.
 TIMEOUT = float(os.environ.get('DUAL_PARITY_TIMEOUT_SECONDS', '600'))
 

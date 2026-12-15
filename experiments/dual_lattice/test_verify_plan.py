@@ -19,7 +19,7 @@ PATCHED_BINARY = pathlib.Path(os.environ.get(
     REPOSITORY_ROOT / 'bin' / 'reference' / 'patched' / 'engine' / 'tripal'))
 UNPATCHED_BINARY = REPOSITORY_ROOT / 'bin' / 'reference' / 'palindromes-2-10-16' / 'engine' / 'tripal'
 PLAN_DIRECTORY = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'plans'
-WSL_DISTRIBUTION = 'Ubuntu-24.04'
+WSL_DISTRIBUTION = measure_growth.WSL_DISTRIBUTION
 
 
 def wsl_path(path):

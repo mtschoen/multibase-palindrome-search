@@ -9,6 +9,9 @@ pinned `c3e1f1a0b2fdf77c8972004fd220c7f4e1ccca21`) builds for one bit length
 
 A `%d` in the path becomes the bit length, so one run over a hex length writes
 one plan per bit length. Plans live under ignored `bin/dual_lattice/plans/`.
+The dump is written only when `dual_build` builds the certificates; a call that hits his one-entry cache (same
+site count, orbit hash and `K` as the previous build in that process) writes no file, so a missing plan after a run
+means that bit length reused the cached build.
 
 Text, one key per line, integers in decimal:
 

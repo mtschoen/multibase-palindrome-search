@@ -16,6 +16,7 @@ import dataclasses
 import io
 import json
 import math
+import os
 import pathlib
 import platform
 import random
@@ -27,7 +28,8 @@ REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 BINARY_RELATIVE = pathlib.Path('bin/reference/palindromes-2-10-16/engine/tripal')
 GROWTH_PATH = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'growth.jsonl'
 RAW_DIRECTORY = REPOSITORY_ROOT / 'bin' / 'dual_lattice' / 'raw'
-WSL_DISTRIBUTION = 'Ubuntu-24.04'
+# The WSL distribution that holds the reference build; override with DUAL_LATTICE_WSL_DISTRIBUTION.
+WSL_DISTRIBUTION = os.environ.get('DUAL_LATTICE_WSL_DISTRIBUTION', 'Ubuntu-24.04')
 
 ROW_PATTERN = re.compile(r'^\|\s*(\d+)\|\s*(\d+)\|(.*)$')
 HIT_PATTERN = re.compile(r'^HIT\s+(\d+)\s*$')
@@ -271,7 +273,8 @@ def build_parser():
     project.add_argument('--published', required=True)
     project.add_argument('--target', type=int, nargs='+', default=[128])
     project.add_argument('--speedups', type=float, nargs='+', default=[1.0])
-    project.add_argument('--fit-from', type=int, default=116, help='first hex length used in the fit (116 is where the dual-lattice certificate starts)')
+    project.add_argument('--fit-from', type=int, default=116,
+                         help='first hex length used in the fit (116 is where the dual-lattice certificate starts)')
     project.set_defaults(handler=command_project)
     return parser
 

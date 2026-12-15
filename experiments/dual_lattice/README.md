@@ -28,6 +28,9 @@ From the repository root:
 
     wsl -d Ubuntu-24.04 -- bash experiments/dual_lattice/build_reference.sh
 
+The Python modules and tests run the reference engine in the WSL distribution `Ubuntu-24.04` unless the
+environment variable `DUAL_LATTICE_WSL_DISTRIBUTION` names another one.
+
 The script installs FLINT, GMP and MPFR development packages if needed, clones
 the pinned commit into `bin/reference/palindromes-2-10-16/`, builds
 `engine/tripal` with `make native`, and checks that the binary has FLINT.
