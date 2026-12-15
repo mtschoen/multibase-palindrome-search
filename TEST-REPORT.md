@@ -57,6 +57,7 @@ sh build.sh check-dual                                                    # shar
 python -B -m unittest experiments.dual_lattice.test_parity_cpu            # parity, weak and planted controls (WSL reference)
 python -B -m unittest experiments.dual_lattice.test_verify_plan           # plan verifier (PlanTests and the patch test use WSL)
 python -B -m unittest experiments.dual_lattice.test_run_lengths experiments.dual_lattice.test_measure_growth
+python -B -m unittest experiments.dual_lattice.test_run_lengths_records experiments.dual_lattice.test_audit_tieout experiments.dual_lattice.test_proof_checks
 .\build_cuda.bat check                                                    # also builds and runs tests/tripal_dual_cuda_test.cu
 python -B -m unittest experiments.dual_lattice.test_prune_oracle experiments.dual_lattice.test_oracle_boundaries experiments.dual_lattice.test_oracle_native_nodes
 python -B -m unittest experiments.dual_lattice.test_enumeration_audit experiments.dual_lattice.test_enumeration_audit_command

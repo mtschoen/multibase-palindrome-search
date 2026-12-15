@@ -669,8 +669,10 @@ which is why the oracle also asks for an exact partition at small `B`.
 
 ### Small integer checks run for this section
 
-A Python script with integers only, using `orbits.py` and its own DFS (no
-native code), checked: Lemma A (single-level free orbits, `F` at level 0,
+`experiments/dual_lattice/proof_checks.py` (integers only, using `orbits.py`
+and its own DFS, no native code; `python -B -m
+experiments.dual_lattice.proof_checks 512 84`, about 10 s on one core,
+prints `ALL OK`) checks: Lemma A (single-level free orbits, `F` at level 0,
 per-level counts, `2^(f_d)` viable digits, `W_d >= 1` for
 `d < depth_max - 1`) for every `B` in `1..512`; Lemma C on 200,000 random
 intervals, with every boundary-equality case ending in 0; the window lemma on
@@ -680,14 +682,15 @@ Rule 1 as the code computes it plus the exact 5-adic residue rule (`K =
 min(p, 3)`, reachable set enumerated, which every valid window
 under-approximates), enumerating every pruned subtree (1,174 2-adic and 1,449
 5-adic prunes): no pruned subtree held a decimal palindrome and no node hit
-the Lemma C equality case. The hit-set comparison with brute force is
+the Lemma C equality case. The prefix-lemma run has 335 boundary-equality
+cases, every one with `hi` divisible by 10. The hit-set comparison with brute force is
 vacuous for `B >= 5`, where no integer is a palindrome in all three bases;
 only `B = 1..4` exercise the hit path (hits 1, 3, 5, 7, 9, found), and there
-the tree has a single level, so nothing is pruned. The independent review
-(`.superpowers/sdd/2026-12-08-gpu-dual-lattice-search/task-10a-review.md`)
-adds denser predicates (weak palindromes of order `p`, residue matches) that
-make the pruned-subtree check bite, and simulations of the frontier, resume,
-cut and shard paths against the serial run.
+the tree has a single level, so nothing is pruned. The independent review of
+this section ran its own simulations (not committed): denser predicates (weak
+palindromes of order `p`, residue matches) that make the pruned-subtree check
+bite, and models of the frontier, resume, cut and shard paths compared with
+the serial run.
 
 ### Gaps and assumptions
 
