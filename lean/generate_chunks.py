@@ -14,12 +14,17 @@ It also adds a `[[lean_lib]]` entry for the module to lakefile.toml. Build the m
 `timeout 1150 lake build TriPalHex<H>` under WSL. Chunk sizes assume subtrees of similar size; the target is kept
 far below the 15-minute budget to absorb imbalance.
 
+Task split: the levels from the frontier depth down to the split depth run serially on `Nat` in the main thread,
+so by default each piece splits at its frontier depth plus 7 (for a single piece, the frontier with at least 64
+nodes). Milestone 5 measured 17.1M nodes/s at split 16 against 12.0M at split 24 for a depth-9 frontier of bit
+length 415. `--split` overrides this for every piece. Bit lengths with no usable frontier split at 24.
+
 Counts file: lines `length B=<bits> nodes=<n> ...` (tripal_dual_cpu output) or completion JSON lines with
 `bit_length` and `nodes` (shards are summed).
 
 Usage (from lean/):
   python -B generate_chunks.py --hex 104 --plans PLAN_DIR --counts COUNTS --bench .lake/build/bin/bench
-      [--rate 3000000] [--target 300] [--split 24]
+      [--rate 11000000] [--target 300] [--split DEPTH]
 """
 
 import argparse
@@ -31,6 +36,13 @@ import re
 import subprocess
 
 import generate_plan_data
+
+# Milestone 5 (WSL, 32 threads, other CI load on the box): the hex 104 chunk theorems ran at 11.4M nodes/s and
+# bit length 415 and 472 samples at 12M to 19M, so 11M is the conservative end of the measured range.
+DEFAULT_RATE = 11.0e6
+# Split depth = frontier depth + SPLIT_OFFSET (see the module docstring); SPLIT_FALLBACK when there is no frontier.
+SPLIT_OFFSET = 7
+SPLIT_FALLBACK = 24
 
 
 def read_counts(path):
@@ -62,9 +74,11 @@ def main():
     parser.add_argument('--plans', required=True)
     parser.add_argument('--counts', required=True)
     parser.add_argument('--bench', required=True)
-    parser.add_argument('--rate', type=float, default=3.0e6, help='nodes per second on all threads')
+    parser.add_argument('--rate', type=float, default=DEFAULT_RATE,
+                        help='nodes per second on all threads (default: milestone 5 measured chunk rate, 32 threads)')
     parser.add_argument('--target', type=float, default=300.0, help='seconds per chunk (well under 15 minutes)')
-    parser.add_argument('--split', type=int, default=24)
+    parser.add_argument('--split', type=int, default=None,
+                        help='task split depth for every piece (default: frontier depth + %d)' % SPLIT_OFFSET)
     arguments = parser.parse_args()
 
     hex_length = arguments.hex
@@ -85,16 +99,20 @@ def main():
 
         nodes = counts[bits]
         chunks = max(1, math.ceil(nodes / arguments.rate / arguments.target))
-        sizes = frontier_sizes(arguments.bench, bits, arguments.plans, 40, 64 * chunks) if chunks > 1 else {}
+        sizes = frontier_sizes(arguments.bench, bits, arguments.plans, 40, 64 * chunks)
         depth_max = (((bits + 3) // 4) + 1) // 2
         usable = [depth for depth, size in sorted(sizes.items()) if depth < depth_max - 1 and size >= 64 * chunks]
+        if arguments.split is not None:
+            split = arguments.split
+        else:
+            split = usable[0] + SPLIT_OFFSET if usable else SPLIT_FALLBACK
         clear = 'bitLengthClear%d' % bits
         clear_names.append(clear)
         if chunks == 1 or not usable:
             theorem = 'hex%dBits%d' % (hex_length, bits)
             pieces.append((theorem, '/-- Native: bit length %d in one piece (%d nodes expected). -/\n'
                            'theorem %s : noHitsWithPlans %s %d %d 1 = true := by native_decide\n'
-                           % (bits, nodes, theorem, plan_name, arguments.split, bits)))
+                           % (bits, nodes, theorem, plan_name, split, bits)))
             theorems.append('theorem %s : BitLengthClear %d := noHitsWithPlans_single (by norm_num) %s\n'
                             % (clear, bits, theorem))
             continue
@@ -108,7 +126,7 @@ def main():
             names.append((theorem, start, stop))
             pieces.append((theorem, '/-- Native: bit length %d, chunk %d of %d. -/\n'
                            'theorem %s : chunkClear (%s %d) %d %d %d %d %d %s = true := by native_decide\n'
-                           % (bits, index, chunks, theorem, plan_name, bits, arguments.split, bits, depth, start,
+                           % (bits, index, chunks, theorem, plan_name, bits, split, bits, depth, start,
                               0 if last else stop, 'true' if last else 'false')))
         chain = names[-1][0]
         for theorem, _, _ in reversed(names[:-1]):

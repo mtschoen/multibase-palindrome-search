@@ -1,8 +1,6 @@
 import TriPalHex104.Hex104Bits413
 import TriPalHex104.Hex104Bits414
-import TriPalHex104.Hex104Bits415Chunk0
-import TriPalHex104.Hex104Bits415Chunk1
-import TriPalHex104.Hex104Bits415Chunk2
+import TriPalHex104.Hex104Bits415
 import TriPalHex104.Hex104Bits416
 
 /-!
@@ -21,10 +19,7 @@ theorem bitLengthClear413 : BitLengthClear 413 := noHitsWithPlans_single (by nor
 
 theorem bitLengthClear414 : BitLengthClear 414 := noHitsWithPlans_single (by norm_num) hex104Bits414
 
-
-/-- Bit length 415: 3 chunks of the 310-node depth-9 frontier (2628124094 nodes expected). -/
-theorem bitLengthClear415 : BitLengthClear 415 :=
-  chunkClear_sound <| chunkClear_compose (by norm_num) hex104Bits415Chunk0 <| chunkClear_compose (by norm_num) hex104Bits415Chunk1 <| hex104Bits415Chunk2
+theorem bitLengthClear415 : BitLengthClear 415 := noHitsWithPlans_single (by norm_num) hex104Bits415
 
 theorem bitLengthClear416 : BitLengthClear 416 := noHitsWithPlans_single (by norm_num) hex104Bits416
 

@@ -7,7 +7,7 @@ namespace TriPal
 
 set_option exponentiation.threshold 1024
 
-/-- Native: bit length 415, chunk 2 of 3. -/
-theorem hex104Bits415Chunk2 : chunkClear (planHex104 415) 24 415 9 208 0 true = true := by native_decide
+/-- Native: bit length 415 in one piece (2628124094 nodes expected). -/
+theorem hex104Bits415 : noHitsWithPlans planHex104 14 415 1 = true := by native_decide
 
 end TriPal
