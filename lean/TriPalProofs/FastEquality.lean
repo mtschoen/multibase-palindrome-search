@@ -1,3 +1,4 @@
+import Mathlib.Data.ZMod.Basic
 import TriPalProofs.SearchFacts
 
 /-!
@@ -72,6 +73,85 @@ theorem childValue_eq (shape : Shape) (node : Node) (digit : ℕ)
     show shape.hexLength - 1 - node.depth = shape.hexLength - (node.depth + 1) by omega, pow_succ]
   ring
 
+/-! ## The allocation-free window test (milestone 4) -/
+
+theorem window_residue {modulus : ℕ} (hmodulus : 0 < modulus) (lambda shift start term : ℕ) (hterm : term < modulus) :
+    (lambda * ((start + modulus - term) % modulus) + shift) % modulus =
+      ((lambda * start + shift) % modulus + modulus - lambda * term % modulus) % modulus := by
+  apply (ZMod.natCast_eq_natCast_iff' _ _ modulus).mp
+  have h1 : term ≤ start + modulus := by omega
+  have h2 : lambda * term % modulus ≤ (lambda * start + shift) % modulus + modulus := by
+    have := Nat.mod_lt (lambda * term) hmodulus
+    omega
+  push_cast [Nat.cast_sub h2, Nat.cast_sub h1, ZMod.natCast_mod, ZMod.natCast_self]
+  ring
+
+theorem windowFiresFast_correct {modulus : ℕ} (hmodulus : 0 < modulus) (lambda shift bound start term : ℕ)
+    (hterm : term < modulus) :
+    windowFiresFast ((lambda * start + shift) % modulus)
+        ⟨lambda * term % modulus, bound + lambda * term % modulus,
+          decide (bound + lambda * term % modulus < modulus), bound + lambda * term % modulus - modulus⟩ =
+      decide (bound < (lambda * ((start + modulus - term) % modulus) + shift) % modulus) := by
+  rw [window_residue hmodulus lambda shift start term hterm]
+  have ha := Nat.mod_lt (lambda * start + shift) hmodulus
+  have hb := Nat.mod_lt (lambda * term) hmodulus
+  set a := (lambda * start + shift) % modulus
+  set b := lambda * term % modulus
+  unfold windowFiresFast
+  simp only
+  split_ifs with h
+  · rw [show a + modulus - b = (a - b) + modulus by omega, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq]
+    omega
+  · rw [Nat.mod_eq_of_lt (by omega)]
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    omega
+
+theorem any_congr_mem {α : Type} {list : List α} {first second : α → Bool}
+    (h : ∀ x ∈ list, first x = second x) : list.any first = list.any second := by
+  induction list with
+  | nil => rfl
+  | cons head tail ih =>
+    simp only [List.any_cons]
+    rw [h head (by simp), ih (fun x hx => h x (by simp [hx]))]
+
+theorem zip_map_self {α β : Type} (f : α → β) : ∀ list : List α,
+    list.zip (list.map f) = list.map fun x => (x, f x)
+  | [] => rfl
+  | head :: tail => by simp [zip_map_self f tail]
+
+theorem digitTable_getD {β : Type} (g : ℕ → β) (default : β) {digit : ℕ} (hdigit : digit < 16) :
+    (((List.range 16).map g).toArray).getD digit default = g digit := by
+  simp [Array.getD_eq_getD_getElem?, hdigit]
+
+/-- The table-driven Rule 2 test equals testing every window on the target. -/
+theorem rule2Fast_some (shape : Shape) (level : PlanLevel) (start digit : ℕ) (hdigit : digit < 16) :
+    rule2Fast (some (buildCert shape level, start,
+        ((buildCert shape level).windows.take fastWindowCount).map fun window =>
+          (window.lambda * start + window.shift) % (buildCert shape level).modulus)) digit =
+      (buildCert shape level).windows.any fun window =>
+        decide (window.bound < (window.lambda *
+          ((start + (buildCert shape level).modulus - (buildCert shape level).digitTerms.getD digit 0) %
+            (buildCert shape level).modulus) + window.shift) % (buildCert shape level).modulus) := by
+  have hmodulus : 0 < (buildCert shape level).modulus := by simp [buildCert]
+  have hterm : (buildCert shape level).digitTerms.getD digit 0 =
+      digit * pairWeight shape level.depth % (buildCert shape level).modulus := by
+    simp [buildCert, Array.getD, hdigit]
+  simp only [rule2Fast]
+  conv_rhs => rw [← List.take_append_drop fastWindowCount (buildCert shape level).windows]
+  rw [List.any_append, zip_map_self, List.any_map]
+  congr 1
+  apply any_congr_mem
+  intro window hwindow
+  have hmem := List.mem_of_mem_take hwindow
+  simp only [buildCert, List.mem_map] at hmem
+  obtain ⟨lambda, _, rfl⟩ := hmem
+  simp only [Function.comp_apply]
+  rw [hterm, digitTable_getD _ _ hdigit]
+  exact windowFiresFast_correct hmodulus _ _ _ _ _ (Nat.mod_lt _ hmodulus)
+
 theorem rule2Fast_eq (bits : ℕ) (plan : List PlanLevel) (node : Node) (digit : ℕ) (hdigit : digit < 16)
     (value : ℕ) :
     rule2Fast ((Tables.build bits plan).rule2Base node value) digit =
@@ -87,7 +167,9 @@ theorem rule2Fast_eq (bits : ℕ) (plan : List PlanLevel) (node : Node) (digit :
     obtain ⟨hdepth, rfl⟩ := hlevel
     simp only [beq_iff_eq] at hkey
     split_ifs with hK
-    · simp only [rule2Fast, hK, decide_true, Bool.true_and]
+    · dsimp only
+      rw [rule2Fast_some _ _ _ _ hdigit]
+      simp only [hK, decide_true, Bool.true_and]
       have hterm : (buildCert (Shape.ofBits bits) level).digitTerms.getD digit 0 =
           digit * pairWeight (Shape.ofBits bits) node.depth % (buildCert (Shape.ofBits bits) level).modulus := by
         simp [buildCert, Array.getD, hdigit, hdepth, hkey]

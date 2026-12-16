@@ -29,11 +29,20 @@ structure PlanLevel where
   lambdas : List Nat
   deriving Repr
 
+/-- Per window and child digit: `term = lambda * (digit * pairWeight mod Q) mod Q`, `high = bound + term`,
+`wraps = (high < Q)`, `low = high - Q`. With these the window test of a child is two comparisons (milestone 4). -/
+structure WindowDigit where
+  term : Nat
+  high : Nat
+  wraps : Bool
+  low : Nat
+
 /-- A window with its recomputed shift and bound. -/
 structure Window where
   lambda : Nat
   shift : Nat
   bound : Nat
+  digitTable : Array WindowDigit
 
 /-- The windows of one level, ready to use. -/
 structure LevelCert where
@@ -84,7 +93,10 @@ def buildCert (shape : Shape) (level : PlanLevel) : LevelCert :=
   let masks := deeperMasks shape (level.depth + 1)
   ⟨modulus, level.exponent, level.lambdas.map (fun lambda =>
     let stats := windowStats modulus lambda masks
-    ⟨lambda, stats.1, stats.2⟩),
+    ⟨lambda, stats.1, stats.2, ((List.range 16).map fun digit =>
+      let term := lambda * (digit * pairWeight shape level.depth % modulus) % modulus
+      let high := stats.2 + term
+      ⟨term, high, decide (high < modulus), high - modulus⟩).toArray⟩),
     ((List.range 16).map fun digit => digit * pairWeight shape level.depth % modulus).toArray⟩
 
 /-- Decimal digit count of `value`, in at most `fuel` steps. -/
@@ -290,47 +302,65 @@ def Tables.commonExponentQuotient (tables : Tables) (low high : Nat) : Nat → N
       (if quotient == 0 then none else some (exponent, quotient))
     else tables.commonExponentQuotient low high fuel (exponent + 1)
 
+/-- A prefix rebuilt from scratch: digit count and full reversal of the quotient. -/
+def fullPrefix (exponent quotient : Nat) : Prefix :=
+  let length := countDigits (Nat.log2 quotient + 1) quotient
+  ⟨exponent, quotient, length, revLoop quotient length 0⟩
+
+/-- `childPrefix` with the quotient reused and the full rebuild computed only in the branches that use it (a
+`let` before the `match` is evaluated eagerly by the compiled code). -/
 def Tables.childPrefixFast (tables : Tables) (parent : Option Prefix) (fixed low : Nat) : Option Prefix :=
   let width := tables.width fixed
   let high := low + width
   match tables.commonExponentQuotient low high (tables.shape.bits / 3 + 4) (tables.widthDigitCount fixed) with
   | none => none
   | some (exponent, quotient) =>
-    let full : Prefix :=
-      let length := countDigits (Nat.log2 quotient + 1) quotient
-      ⟨exponent, quotient, length, revLoop quotient length 0⟩
     match parent with
-    | none => some full
+    | none => some (fullPrefix exponent quotient)
     | some above =>
       if exponent ≤ above.exponent then
         let extra := above.exponent - exponent
         some ⟨exponent, quotient, above.length + extra,
           above.reversed + tables.power10 above.length * revLoop (quotient % tables.power10 extra) extra 0⟩
-      else some full
+      else some (fullPrefix exponent quotient)
 
 /-- The node's value (all fixed digits). -/
 @[inline] def Tables.nodeValue (tables : Tables) (node : Node) : Nat :=
   node.top * tables.power16 (tables.shape.hexLength - node.depth) + node.low
 
-/-- Rule 2 data shared by the children of `node`: the level and `(R - nodeValue) mod Q`. -/
-def Tables.rule2Base (tables : Tables) (node : Node) (value : Nat) : Option (LevelCert × Nat) :=
+/-- How many windows get a per-node precomputed value (most children are decided by the first two or three). -/
+def fastWindowCount : Nat := 4
+
+/-- Rule 2 data shared by the children of `node`: the level, `start = (R - nodeValue) mod Q`, and for the first
+`fastWindowCount` windows `(lambda * start + shift) mod Q`. -/
+def Tables.rule2Base (tables : Tables) (node : Node) (value : Nat) : Option (LevelCert × Nat × List Nat) :=
   match node.prefixInfo, tables.certs.find? (fun entry => entry.1 == node.depth) with
   | some info, some (_, cert) =>
     if cert.exponent ≤ info.length then
-      some (cert, (info.reversed % cert.modulus + cert.modulus - value % cert.modulus) % cert.modulus)
+      let start := (info.reversed % cert.modulus + cert.modulus - value % cert.modulus) % cert.modulus
+      some (cert, start, (cert.windows.take fastWindowCount).map fun window =>
+        (window.lambda * start + window.shift) % cert.modulus)
     else none
   | _, _ => none
 
-def rule2Fast (base : Option (LevelCert × Nat)) (digit : Nat) : Bool :=
+/-- The window test from the precomputed node value `fixedPart` and the digit's table entry: no big-number
+arithmetic, only comparisons. -/
+@[inline] def windowFiresFast (fixedPart : Nat) (entry : WindowDigit) : Bool :=
+  if entry.term ≤ fixedPart then decide (entry.high < fixedPart) else (entry.wraps || decide (entry.low < fixedPart))
+
+def rule2Fast (base : Option (LevelCert × Nat × List Nat)) (digit : Nat) : Bool :=
   match base with
   | none => false
-  | some (cert, start) =>
-    let modulus := cert.modulus
-    let target := (start + modulus - cert.digitTerms.getD digit 0) % modulus
-    cert.windows.any fun window => decide (window.bound < (window.lambda * target + window.shift) % modulus)
+  | some (cert, start, fixedParts) =>
+    ((cert.windows.take fastWindowCount).zip fixedParts).any (fun (window, fixedPart) =>
+        windowFiresFast fixedPart (window.digitTable.getD digit ⟨0, 0, false, 0⟩)) ||
+      (cert.windows.drop fastWindowCount).any fun window =>
+        let modulus := cert.modulus
+        let target := (start + modulus - cert.digitTerms.getD digit 0) % modulus
+        decide (window.bound < (window.lambda * target + window.shift) % modulus)
 
 def Tables.childOutcomeFast (tables : Tables) (node : Node) (isLeaf : Bool) (value : Nat)
-    (base : Option (LevelCert × Nat)) (digit : Nat) : Outcome :=
+    (base : Option (LevelCert × Nat × List Nat)) (digit : Nat) : Outcome :=
   let shape := tables.shape
   let fixed := node.depth + 1
   if isLeaf then
