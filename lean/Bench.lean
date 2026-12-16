@@ -14,6 +14,8 @@ line with total nodes, elapsed milliseconds and nodes per second. Timings are ro
         one thread, or tasks below depth SPLIT when given
     lake exe bench chunks BITS PLAN_DIR DEPTH SIZE SPLIT
         one bit length as frontier chunks of SIZE nodes, with per-chunk and total node and prune counts
+    lake exe bench frontiers BITS PLAN_DIR MAX_DEPTH MINIMUM
+        frontier sizes at depths 0 to MAX_DEPTH, stopping once one has MINIMUM nodes (for generate_chunks.py)
     lake exe bench profile BITS PLAN_DIR DEPTH STRIDE
         work statistics (windows evaluated, prefix rebuilds) on the same sample as `sample`
     lake exe bench compare BITS PLAN_DIR DEPTH1 STRIDE1 DEPTH2 STRIDE2
@@ -226,6 +228,16 @@ def chunks (bits : Nat) (directory : String) (depth size split : Nat) : IO Unit 
     index := index + 1
   IO.println s!"bits {bits} total: nodes {totalNodes} prunes {totalPrunes}"
 
+/-- Frontier sizes at depths 0 to `maxDepth` (each computed from the previous one), for the chunk generator. -/
+def frontiers (bits : Nat) (directory : String) (maxDepth minimum : Nat) : IO Unit := do
+  let (plan, _, _) ← loadPlan (some directory) bits
+  let tables := Tables.build bits plan
+  let mut level := [Node.root]
+  for depth in [0:maxDepth + 1] do
+    IO.println s!"bits {bits} depth {depth} frontier {level.length}"
+    if depth + 1 ≥ tables.shape.depthMax || level.length ≥ minimum then break
+    level := level.flatMap (tables.frontier 1)
+
 def main (arguments : List String) : IO Unit := do
   match arguments with
   | ["v1", first, last] =>
@@ -254,4 +266,6 @@ def main (arguments : List String) : IO Unit := do
   | ["profile", bits, directory, depth, stride] => profile bits.toNat! directory depth.toNat! stride.toNat!
   | ["chunks", bits, directory, depth, size, split] =>
     chunks bits.toNat! directory depth.toNat! size.toNat! split.toNat!
+  | ["frontiers", bits, directory, maxDepth, minimum] =>
+    frontiers bits.toNat! directory maxDepth.toNat! minimum.toNat!
   | _ => IO.eprintln "usage: see Bench.lean"
