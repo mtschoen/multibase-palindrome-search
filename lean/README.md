@@ -1,6 +1,6 @@
 # Lean 4 proof: no palindrome in bases 2, 10 and 16 in a range
 
-Milestones 1 to 4 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
+Milestones 1 to 5 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
 
 ```lean
 def IsBasePalindrome (b n : ℕ) : Prop := Nat.digits b n = (Nat.digits b n).reverse
@@ -25,8 +25,8 @@ range shown.
 
 Supporting theorems, all kernel-checked with no computation: `searchBitLength_complete` (version 1) and
 `searchParallel_complete` (version 2, for any plan and any split depth): every positive tri-palindrome `n` is among
-the hits at bit length `(Nat.digits 2 n).length`; `searchParallel_eq`: the task-parallel search returns the serial
-result. Positive controls (`decide +kernel`): both checkers and the scan report 1, 3, 5, 7 and 9.
+the hits at bit length `(Nat.digits 2 n).length`; `searchParallel_eq`: the task-parallel search (which runs the
+milestone 5 limb step below the split depth) returns the serial result. Positive controls (`decide +kernel`): both checkers and the scan report 1, 3, 5, 7 and 9.
 
 Below 16 the tri-palindromes are 0 (empty digit list), 1, 3, 5, 7 and 9, which is why ranges start at 16.
 
@@ -62,15 +62,38 @@ The same tree, with:
 - milestone 4: Rule 2 tests each window with two comparisons against per-node values and per-window, per-digit
   tables (`windowFiresFast`, proved by `rule2Fast_some` and `windowFiresFast_correct`), and the full decimal prefix
   rebuild is computed only in the branches that use it. The fast step is still proved equal to `visit`;
+- milestone 5: below the split depth the search runs on fixed-width limbs (`TriPalChecker/Limbs.lean`,
+  `TriPalChecker/LimbSearch.lean`; see the next section);
 - frontier chunks (`chunkClear`): the subtrees of a slice of one bit length's depth-`d` frontier.
   `chunkClear_compose` glues adjacent slices and `chunkClear_sound` turns the whole frontier into `BitLengthClear`
   (`TriPalProofs/ChunkSound.lean`), so one bit length can be split into several `native_decide` theorems that each
   fit a time limit;
-- `searchParallel`: subtrees below a split depth run as `Task`s; `Task.spawn`, `Task.map` and `Task.bind` are
+- `searchParallel` (now in `TriPalChecker/LimbSearch.lean`): subtrees below a split depth run as `Task`s, each
+  through the limb search; `Task.spawn`, `Task.map` and `Task.bind` are
   defined as their pure results, so `searchParallel_eq` is a plain proof.
 
 Its node and prune counts equal the C reference (`bin/tripal_dual_cpu --cut 0`) on every bit length checked (see
 the milestone 2 report), and without plans they equal version 1.
+
+### Fixed-width limb search (milestone 5)
+
+`L10` (`TriPalChecker/Limbs.lean`) is ten scalar limbs in a base the caller passes, with straight-line add, multiply,
+truncate, compare and quotient tests; every limb stays below `2^63`, so no operation allocates a GMP number. A limb
+node (`LNode`, `TriPalChecker/LimbSearch.lean`) carries:
+
+- the node value in decimal limbs (`10^18`, exact below `10^180`), from which the prefix exponent and the new prefix
+  digits are read;
+- instead of the reversed prefix `R`, the residues of `R - V` modulo `2^570` (binary limbs, Rule 1 is "vanishes
+  modulo `2^m`") and modulo `5^120` (quinary limbs, Rule 2 truncates to `5^K` and multiplies in limbs).
+
+A child adds table entries to all three. Tables are scalar columns and the child loop is closure-free, so tasks do
+not contend on shared reference counts. Leaves, prefixes rebuilt from scratch and table misses fall back to `Nat`.
+The limb search runs when `LimbTables.ok` holds (at most 512 bits, every plan exponent at most 110), otherwise
+`visitEntry` runs `visitFast`.
+
+Proofs: `TriPalProofs/LimbFacts.lean` (each limb operation against `Nat`), `LimbRule2.lean` (tables and
+`rule2Limbs_eq`), `LimbPrefix.lean` (`childPrefix_rel`), `LimbEquality.lean` (`LimbTables.visitEntry_eq`: the limb
+search returns exactly the `Count` of `visitFast`; `LimbTables.visitParallel_get`, `searchParallel_eq`).
 
 ## Trusted base
 
@@ -94,7 +117,8 @@ separately labelled theorem.
 ## Layout
 
 - `TriPalChecker/` (library `TriPalChecker`, core Lean only, `precompileModules = true`): the executable checkers
-  (`Scan`, `Tree` = version 1, `Search` = version 2) and the generated `PlanData`.
+  (`Scan`, `Tree` = version 1, `Search` = version 2, `Limbs` and `LimbSearch` = the milestone 5 limb step and the
+  parallel and chunk entry points) and the generated `PlanData`.
 - `TriPalProofs/` (library `TriPalProofs`, Mathlib): specification, bridges to `Nat.digits`, soundness, theorems.
 - `Bench.lean` (`lake exe bench MODE ...`, modes documented in the file): version 1, version 2 serial or parallel,
   and bounded subtree samples of one bit length.
@@ -123,10 +147,12 @@ Two supported builds of the same sources:
   `~/lean-proof` (a clone of this repository's `lean-proof` branch; building on `/mnt/c` is slower), with elan in
   `~/.elan`. One command from Windows after committing:
   `wsl -d Ubuntu-24.04 -- bash -lc "cd ~/lean-proof && git pull -q && cd lean && lake exe cache get && timeout 1150 lake build && timeout 1150 lake build TriPalHex100 && lake env lean AxiomReportHex100.lean && timeout 1150 lake build TriPalHex104 && lake env lean AxiomReportHex104.lean"` (rerun the hex 104 step if its timeout stops it: finished chunk modules are cached).
-  On this machine the default build takes about 65 s and `TriPalHex100` about 120 s.
+  On this machine (milestone 5, under other CI load) the default build takes about 100 s, `TriPalHex100` about 36 s
+  and each hex 104 chunk module 100 to 112 s.
 
-Big-number arithmetic is about 5 times faster under Linux than in the native Windows runtime, so the large
-computations belong there.
+Big-number arithmetic (still used above the split depth and in the rare fallbacks) is about 5 times faster under
+Linux than in the native Windows runtime, and all timings here are from Linux, so the large computations belong
+there.
 
 Toolchain `leanprover/lean4:v4.37.0`, Mathlib `v4.37.0` (pinned in `lean-toolchain`, `lakefile.toml` and
 `lake-manifest.json`). From this directory, in PowerShell or a POSIX shell:
@@ -138,8 +164,9 @@ lake build                    # checkers, bench, all proofs (a few minutes; the 
 lake env lean AxiomReport.lean
 ```
 
-Expected axiom output: the soundness theorems, `searchParallel_eq`, `noTriPalindromeKernel` and the controls depend
-on `[propext, Classical.choice, Quot.sound]` at most; each of `noTriPalindrome`, `noTriPalindromeHex24`,
+Expected axiom output: the soundness theorems, `searchParallel_eq`, the limb equalities (`LimbTables.visit_eq`,
+`visitEntry_eq`, `visitParallel_get`, `rule2Limbs_eq`, `childPrefix_rel`, the `L10` lemmas), `noTriPalindromeKernel`
+and the controls depend on `[propext, Classical.choice, Quot.sound]` at most; each of `noTriPalindrome`, `noTriPalindromeHex24`,
 `noTriPalindromeHex64` and `noTriPalindromeHex80` additionally on exactly one `..._native.native_decide.ax_1_1`.
 Any `sorryAx` is a failure.
 
@@ -159,5 +186,5 @@ bin/tripal_dual_cpu 80 80 --plan-dir PLANS --cut 0                          # sa
 Regenerate the plan data with
 `python -B generate_plan_data.py planHex24=PLANS_20_24:93-96 planHex64=PLANS_64:253-256 planHex80=PLANS_80:317-320`.
 
-Throughput (`lake exe bench sample ...`) is much higher under Linux (WSL) than natively on Windows, because big-number
-allocation dominates; see the milestone 2 report.
+Throughput: `lake exe bench sample ...` runs the limb search; `lake exe bench samplefast ...` runs the milestone 4
+step on one thread for comparison. Measurements and the hex 118 to 126 projection are in the milestone 5 report.
