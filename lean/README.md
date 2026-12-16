@@ -128,9 +128,11 @@ separately labelled theorem.
 - `notes/`: design consultations, briefs and milestone reports.
 - `cross_check_counts.py`: node counts of the Rule 1 tree from the repository's Python orbit construction.
 - `generate_chunks.py`: for one hex length, reads the plan files (recording SHA-256) and expected node counts,
-  sizes chunks from a nodes-per-second rate and a per-chunk time target (default 300 s, well under 15 minutes), asks
-  `bench frontiers` for a frontier depth with at least 64 nodes per chunk, and writes `TriPalHex<H>/` (one module
-  per native theorem), the composing `TriPalHex<H>.lean` and a lakefile entry. Example:
+  sizes chunks from a nodes-per-second rate (default 11e6, the conservative end of the milestone 5 measurements on
+  32 threads) and a per-chunk time target (default 300 s, well under 15 minutes), asks `bench frontiers` for a
+  frontier depth with at least 64 nodes per chunk, splits tasks at that depth plus 7 (`--split` overrides), and
+  writes `TriPalHex<H>/` (one module per native theorem), the composing `TriPalHex<H>.lean` and a lakefile entry.
+  Example:
   `python -B generate_chunks.py --hex 104 --plans PLANS_104 --counts COUNTS --bench .lake/build/bin/bench`, where
   COUNTS is `tripal_dual_cpu --cut 0` output or completion records. Build under WSL with
   `timeout 1150 lake build TriPalHex104`; rerun the same command to resume after a timeout (finished chunk modules
@@ -148,7 +150,7 @@ Two supported builds of the same sources:
   `~/.elan`. One command from Windows after committing:
   `wsl -d Ubuntu-24.04 -- bash -lc "cd ~/lean-proof && git pull -q && cd lean && lake exe cache get && timeout 1150 lake build && timeout 1150 lake build TriPalHex100 && lake env lean AxiomReportHex100.lean && timeout 1150 lake build TriPalHex104 && lake env lean AxiomReportHex104.lean"` (rerun the hex 104 step if its timeout stops it: finished chunk modules are cached).
   On this machine (milestone 5, under other CI load) the default build takes about 100 s, `TriPalHex100` about 36 s
-  and each hex 104 chunk module 100 to 112 s.
+  and the hex 104 bit length 415 module about 144 s (milestone 6).
 
 Big-number arithmetic (still used above the split depth and in the rare fallbacks) is about 5 times faster under
 Linux than in the native Windows runtime, and all timings here are from Linux, so the large computations belong
@@ -171,7 +173,7 @@ and the controls depend on `[propext, Classical.choice, Quot.sound]` at most; ea
 Any `sorryAx` is a failure.
 
 Confinement check: `git grep -n "by native_decide" -- 'lean/*.lean'` must list only the theorems named above
-(twelve plus the six generated hex 104 modules).
+(twelve plus the four generated hex 104 modules).
 
 Count cross-checks (`bin/` is the repository's ignored output directory; `PLANS` is a plan directory such as
 `bin/dual_lattice/parity_plans/80-80` of a checkout that has run the plan dumps):
@@ -187,4 +189,5 @@ Regenerate the plan data with
 `python -B generate_plan_data.py planHex24=PLANS_20_24:93-96 planHex64=PLANS_64:253-256 planHex80=PLANS_80:317-320`.
 
 Throughput: `lake exe bench sample ...` runs the limb search; `lake exe bench samplefast ...` runs the milestone 4
-step on one thread for comparison. Measurements and the hex 118 to 126 projection are in the milestone 5 report.
+step on one thread for comparison. Measurements are in the milestone 5 report; the current hex 118 to 126
+projection is in the milestone 6 report.
