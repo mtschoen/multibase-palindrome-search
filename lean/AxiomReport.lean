@@ -20,3 +20,7 @@ import TriPalProofs
 #print axioms TriPal.noTriPalindromeHex80
 #print TriPal.noHitsBelow2Pow176._native.native_decide.ax_1_1
 #print TriPal.noHitsHex80._native.native_decide.ax_1_1
+-- milestone 3: fast step equality, chunks
+#print axioms TriPal.Tables.visitFast_eq
+#print axioms TriPal.chunkClear_compose
+#print axioms TriPal.chunkClear_sound

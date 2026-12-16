@@ -12,6 +12,10 @@ line with total nodes, elapsed milliseconds and nodes per second. Timings are ro
     lake exe bench sample BITS PLAN_DIR DEPTH STRIDE [SPLIT]
         version 2 on every STRIDE-th node at depth DEPTH of one bit length (a bounded sample of full subtrees);
         one thread, or tasks below depth SPLIT when given
+    lake exe bench chunks BITS PLAN_DIR DEPTH SIZE SPLIT
+        one bit length as frontier chunks of SIZE nodes, with per-chunk and total node and prune counts
+    lake exe bench profile BITS PLAN_DIR DEPTH STRIDE
+        work statistics (windows evaluated, prefix rebuilds) on the same sample as `sample`
     lake exe bench compare BITS PLAN_DIR DEPTH1 STRIDE1 DEPTH2 STRIDE2
         before and after on the same deep nodes: version 1, version 2 without plan, version 2 with plan
 
@@ -24,6 +28,7 @@ open TriPal
 
 deriving instance Inhabited for TriPal.PlanLevel
 deriving instance Inhabited for TriPal.Node
+deriving instance Inhabited for TriPal.Count
 
 /-- Parse a plan file into levels; also returns the file's `(lambda, negabs, span)` per level for the comparison. -/
 def parsePlan (text : String) : List PlanLevel × List (List (Nat × Nat × Nat)) := Id.run do
@@ -101,7 +106,7 @@ def sample (bits : Nat) (directory : String) (depth stride : Nat) (split : Optio
   let remaining := tables.shape.depthMax - depth
   let start ← IO.monoNanosNow
   let counts := match split with
-    | none => chosen.map fun node => tables.visit remaining node
+    | none => chosen.map fun node => tables.visitFast remaining node
     | some splitDepth =>
       let tasks := chosen.map fun node => tables.visitParallel splitDepth remaining node
       tasks.map Task.get
@@ -132,6 +137,95 @@ def compare (bits : Nat) (directory : String) (depth1 stride1 depth2 stride2 : N
   time "version 2 without plan (Rule 1)" fun node => (withoutPlan.visit remaining node).nodes
   time "version 2 with plan (Rules 1 and 2)" fun node => (withPlan.visit remaining node).nodes
 
+/-- Work statistics on the sample (untrusted, for choosing optimizations): children, leaves, children where Rule 2
+applies, windows evaluated, full prefix rebuilds. -/
+structure Stats where
+  children : Nat := 0
+  leaves : Nat := 0
+  rule2Children : Nat := 0
+  windows : Nat := 0
+  fullPrefix : Nat := 0
+  prefixDigits : Nat := 0
+
+partial def profileNode (tables : Tables) (node : Node) (stats : Stats) : Stats := Id.run do
+  let mut stats := stats
+  if node.depth >= tables.shape.depthMax then return stats
+  let isLeaf := node.depth + 1 == tables.shape.depthMax
+  for digit in tables.candidates node.depth node.previous do
+    stats := { stats with children := stats.children + 1 }
+    if isLeaf then
+      stats := { stats with leaves := stats.leaves + 1 }
+      continue
+    let shape := tables.shape
+    let fixed := node.depth + 1
+    let lowNext := node.low + digit * tables.power16 node.depth
+    let topNext := digit + 16 * node.top
+    let low := topNext * tables.power16 (shape.hexLength - fixed) + lowNext
+    match node.prefixInfo, tables.certs.find? (fun entry => entry.1 == node.depth) with
+    | some info, some (_, cert) =>
+      if cert.exponent ≤ info.length then
+        let modulus := cert.modulus
+        let target := (info.reversed % modulus + modulus - low % modulus) % modulus
+        let mut count := 0
+        for window in cert.windows do
+          count := count + 1
+          if window.bound < (window.lambda * target + window.shift) % modulus then break
+        stats := { stats with rule2Children := stats.rule2Children + 1, windows := stats.windows + count }
+    | _, _ => pure ()
+    match tables.childOutcome node false digit with
+    | .descend child =>
+      match node.prefixInfo, child.prefixInfo with
+      | some above, some info =>
+        if info.exponent > above.exponent then
+          stats := { stats with fullPrefix := stats.fullPrefix + 1, prefixDigits := stats.prefixDigits + info.length }
+        else
+          stats := { stats with prefixDigits := stats.prefixDigits + (above.exponent - info.exponent) }
+      | _, some info => stats := { stats with fullPrefix := stats.fullPrefix + 1, prefixDigits := stats.prefixDigits + info.length }
+      | _, _ => pure ()
+      stats := profileNode tables child stats
+    | _ => pure ()
+  return stats
+
+def profile (bits : Nat) (directory : String) (depth stride : Nat) : IO Unit := do
+  let (plan, _, _) ← loadPlan (some directory) bits
+  let tables := Tables.build bits plan
+  let chosen := everyNth stride (frontier tables depth Node.root)
+  let stats := chosen.foldl (fun stats node => profileNode tables node stats) {}
+  IO.println s!"children {stats.children} leaves {stats.leaves} rule2_children {stats.rule2Children} windows {stats.windows} full_prefix {stats.fullPrefix} prefix_digits {stats.prefixDigits}"
+
+/-- Nodes and prunes examined above the depth-`depth` frontier (frontier nodes included, their subtrees not). -/
+partial def aboveCount (tables : Tables) (depth : Nat) (node : Node) : Count :=
+  let isLeaf := node.depth + 1 == tables.shape.depthMax
+  Count.sum ((tables.candidates node.depth node.previous).map fun digit =>
+    (tables.childOutcome node isLeaf digit).count fun child =>
+      if child.depth ≥ depth then Count.empty else aboveCount tables depth child)
+
+/-- Run one bit length as frontier chunks of `size` nodes (the last takes the rest), as the chunk theorems do. -/
+def chunks (bits : Nat) (directory : String) (depth size split : Nat) : IO Unit := do
+  let (plan, _, _) ← loadPlan (some directory) bits
+  let tables := Tables.build bits plan
+  let above := aboveCount tables depth Node.root
+  let nodes := tables.frontier depth Node.root
+  IO.println s!"bits {bits} frontier depth {depth}: {nodes.length} nodes; above the frontier: nodes {above.nodes} prunes {above.prunes}"
+  let remaining := tables.shape.depthMax - depth
+  let mut totalNodes := above.nodes
+  let mut totalPrunes := above.prunes
+  let mut start := 0
+  let mut index := 0
+  while start < nodes.length do
+    let slice := (nodes.drop start).take size
+    let begin ← IO.monoNanosNow
+    let counts := (gatherTasks (slice.map fun node => tables.visitParallel split remaining node)).get
+    let count := Count.sum counts
+    IO.println s!"chunk {index} [{start}, {start + slice.length}): nodes {count.nodes} prunes {count.prunes} hits {count.hits}"
+    let finish ← IO.monoNanosNow
+    IO.println s!"  elapsed {(finish - begin) / 1000000} ms"
+    totalNodes := totalNodes + count.nodes
+    totalPrunes := totalPrunes + count.prunes
+    start := start + size
+    index := index + 1
+  IO.println s!"bits {bits} total: nodes {totalNodes} prunes {totalPrunes}"
+
 def main (arguments : List String) : IO Unit := do
   match arguments with
   | ["v1", first, last] =>
@@ -146,6 +240,7 @@ def main (arguments : List String) : IO Unit := do
       totalMilliseconds := totalMilliseconds + (stop - start) / 1000000
     report s!"v1 bits {first}..{last}" totalNodes totalMilliseconds
   | ["serial", first, last] => runRange first.toNat! last.toNat! none search
+  | ["fast", first, last, directory] => runRange first.toNat! last.toNat! (some directory) searchFast
   | ["serial", first, last, directory] => runRange first.toNat! last.toNat! (some directory) search
   | ["parallel", first, last, split] =>
     runRange first.toNat! last.toNat! none (fun plan bits => searchParallel plan split.toNat! bits)
@@ -156,4 +251,7 @@ def main (arguments : List String) : IO Unit := do
     sample bits.toNat! directory depth.toNat! stride.toNat! (some split.toNat!)
   | ["compare", bits, directory, depth1, stride1, depth2, stride2] =>
     compare bits.toNat! directory depth1.toNat! stride1.toNat! depth2.toNat! stride2.toNat!
+  | ["profile", bits, directory, depth, stride] => profile bits.toNat! directory depth.toNat! stride.toNat!
+  | ["chunks", bits, directory, depth, size, split] =>
+    chunks bits.toNat! directory depth.toNat! size.toNat! split.toNat!
   | _ => IO.eprintln "usage: see Bench.lean"

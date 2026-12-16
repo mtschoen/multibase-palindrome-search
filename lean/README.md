@@ -1,6 +1,6 @@
 # Lean 4 proof: no palindrome in bases 2, 10 and 16 in a range
 
-Milestones 1 and 2 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
+Milestones 1 to 3 of a formal proof. Everything here is about this specification (`TriPalProofs/Spec.lean`):
 
 ```lean
 def IsBasePalindrome (b n : ℕ) : Prop := Nat.digits b n = (Nat.digits b n).reverse
@@ -20,6 +20,7 @@ range shown.
 | `TriPal.noTriPalindromeHex24` (C) | `2^92 ≤ n < 2^96` | checker version 2 with Rule 2 and plans, one `native_decide` |
 | `TriPal.noTriPalindromeHex64` (C) | `2^252 ≤ n < 2^256` | same |
 | `TriPal.noTriPalindromeHex80` (C) | `2^316 ≤ n < 2^320` | same |
+| `TriPal.noTriPalindromeHex100` (D) | `2^396 ≤ n < 2^400` | version 2 in proved frontier chunks: eight `native_decide` chunk theorems glued by `chunkClear_compose`; built under Linux only (`TriPalHex100.lean`) |
 
 Supporting theorems, all kernel-checked with no computation: `searchBitLength_complete` (version 1) and
 `searchParallel_complete` (version 2, for any plan and any split depth): every positive tri-palindrome `n` is among
@@ -54,6 +55,13 @@ The same tree, with:
   (`windowStats`); the plan's own `negabs` and `span` are not read. The proof shows the deep part of `n` is a subset
   sum of those masks (`Candidate.deep_subsetSum`) and that any window computed this way bounds every subset sum
   (`windowStats_bound`), so any plan, right or wrong, is sound; a wrong plan only loses pruning;
+- a fast child step (milestone 3, `visitFast`, proved equal to `visit` in `TriPalProofs/FastEquality.lean`): node
+  value and Rule 2 base once per node, per-digit Rule 2 terms from a table, so a child discarded by Rule 2 never builds
+  its full value, and the exponent search returns its quotient;
+- frontier chunks (`chunkClear`): the subtrees of a slice of one bit length's depth-`d` frontier.
+  `chunkClear_compose` glues adjacent slices and `chunkClear_sound` turns the whole frontier into `BitLengthClear`
+  (`TriPalProofs/ChunkSound.lean`), so one bit length can be split into several `native_decide` theorems that each
+  fit a time limit;
 - `searchParallel`: subtrees below a split depth run as `Task`s; `Task.spawn`, `Task.map` and `Task.bind` are
   defined as their pure results, so `searchParallel_eq` is a plain proof.
 
@@ -74,8 +82,9 @@ the milestone 2 report), and without plans they equal version 1.
 Not trusted: the C and CUDA search code, the Python scripts, the plan files (`TriPalChecker/PlanData.lean`),
 docs/VERIFICATION.md.
 
-`native_decide` appears only in `TriPalProofs/NativeTheorem.lean` (`noHitsBelow2Pow176`) and
-`TriPalProofs/Rule2Theorems.lean` (`noHitsHex24`, `noHitsHex64`, `noHitsHex80`), each a separately labelled theorem.
+`native_decide` appears only in `TriPalProofs/NativeTheorem.lean` (`noHitsBelow2Pow176`),
+`TriPalProofs/Rule2Theorems.lean` (`noHitsHex24`, `noHitsHex64`, `noHitsHex80`) and `TriPalHex100.lean` (the eight
+`hex100...` theorems), each a separately labelled theorem.
 
 ## Layout
 
@@ -84,11 +93,26 @@ docs/VERIFICATION.md.
 - `TriPalProofs/` (library `TriPalProofs`, Mathlib): specification, bridges to `Nat.digits`, soundness, theorems.
 - `Bench.lean` (`lake exe bench MODE ...`, modes documented in the file): version 1, version 2 serial or parallel,
   and bounded subtree samples of one bit length.
-- `AxiomReport.lean`: `#print axioms` for the theorems above.
+- `AxiomReport.lean`: `#print axioms` for the theorems above; `AxiomReportHex100.lean` for Theorem D (Linux build).
+- `TriPalHex100.lean` (library `TriPalHex100`, not a default target): the hex 100 chunk theorems.
+- `notes/`: design consultations, briefs and milestone reports.
 - `cross_check_counts.py`: node counts of the Rule 1 tree from the repository's Python orbit construction.
 - `generate_plan_data.py`: writes `TriPalChecker/PlanData.lean` from plan files, recording their SHA-256.
 
 ## Build and check
+
+Two supported builds of the same sources:
+
+- **Windows (native)**, small theorems: from `lean/` in PowerShell, `lake exe cache get`, then `lake build` (about
+  2.5 minutes) and `lake env lean AxiomReport.lean`.
+- **Linux (WSL Ubuntu-24.04)**, everything including hex 100: the checkout lives in the WSL home directory,
+  `~/lean-proof` (a clone of this repository's `lean-proof` branch; building on `/mnt/c` is slower), with elan in
+  `~/.elan`. One command from Windows after committing:
+  `wsl -d Ubuntu-24.04 -- bash -lc "cd ~/lean-proof && git pull -q && cd lean && lake exe cache get && timeout 1150 lake build && timeout 1150 lake build TriPalHex100 && lake env lean AxiomReportHex100.lean"`.
+  On this machine the default build takes about 65 s and `TriPalHex100` about 120 s.
+
+Big-number arithmetic is about 5 times faster under Linux than in the native Windows runtime, so the large
+computations belong there.
 
 Toolchain `leanprover/lean4:v4.37.0`, Mathlib `v4.37.0` (pinned in `lean-toolchain`, `lakefile.toml` and
 `lake-manifest.json`). From this directory, in PowerShell or a POSIX shell:
@@ -105,7 +129,7 @@ on `[propext, Classical.choice, Quot.sound]` at most; each of `noTriPalindrome`,
 `noTriPalindromeHex64` and `noTriPalindromeHex80` additionally on exactly one `..._native.native_decide.ax_1_1`.
 Any `sorryAx` is a failure.
 
-Confinement check: `git grep -n "by native_decide" -- 'lean/*.lean'` must list only the four theorems named above.
+Confinement check: `git grep -n "by native_decide" -- 'lean/*.lean'` must list only the twelve theorems named above.
 
 Count cross-checks (`bin/` is the repository's ignored output directory; `PLANS` is a plan directory such as
 `bin/dual_lattice/parity_plans/80-80` of a checkout that has run the plan dumps):

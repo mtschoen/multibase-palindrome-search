@@ -7,6 +7,8 @@ import TriPalProofs.TreeSound
 import TriPalProofs.TreeControls
 import TriPalProofs.NativeTheorem
 import TriPalProofs.SearchFacts
+import TriPalProofs.FastEquality
 import TriPalProofs.SearchSound
+import TriPalProofs.ChunkSound
 import TriPalProofs.SearchControls
 import TriPalProofs.Rule2Theorems

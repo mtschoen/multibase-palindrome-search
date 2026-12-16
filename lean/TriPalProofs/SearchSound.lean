@@ -1,4 +1,4 @@
-import TriPalProofs.SearchFacts
+import TriPalProofs.FastEquality
 
 /-!
 # Soundness of checker version 2
@@ -338,14 +338,14 @@ theorem Outcome.task_get (outcome : Outcome) (below : Node → Task Count) :
   | pruned => rfl
 
 theorem Tables.visitParallel_get (tables : Tables) (split : ℕ) : ∀ remaining node,
-    (tables.visitParallel split remaining node).get = tables.visit remaining node
+    (tables.visitParallel split remaining node).get = tables.visitFast remaining node
   | 0, node => rfl
   | remaining + 1, node => by
     unfold Tables.visitParallel
     split_ifs
     · rfl
     · simp only [Task.map, gatherTasks_get, List.map_map]
-      rw [Tables.visit]
+      rw [Tables.visitFast]
       congr 1
       apply List.map_congr_left
       intro digit _
@@ -357,7 +357,9 @@ theorem Tables.visitParallel_get (tables : Tables) (split : ℕ) : ∀ remaining
 theorem searchParallel_eq (plan : List PlanLevel) (split bits : ℕ) :
     searchParallel plan split bits = search plan bits := by
   unfold searchParallel search
-  exact Tables.visitParallel_get _ _ _ _
+  simp only
+  rw [Tables.visitParallel_get]
+  exact Tables.visitFast_eq bits plan _ _ (by simp [Node.root])
 
 /-! ## Completeness and the range theorem -/
 

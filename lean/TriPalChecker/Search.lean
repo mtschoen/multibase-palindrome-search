@@ -40,6 +40,8 @@ structure LevelCert where
   modulus : Nat
   exponent : Nat
   windows : List Window
+  /-- `digit * pairWeight depth mod modulus` for `digit < 16` (used by the fast child step). -/
+  digitTerms : Array Nat
 
 /-- The orbit classes inside one hex digit: bit positions `t` and `3 - padding - t` (`t <= 3 - padding`) always
 agree in a binary and hex palindrome, and higher positions are zero. -/
@@ -80,9 +82,10 @@ def windowStats (modulus lambda : Nat) : List Nat → Nat × Nat
 def buildCert (shape : Shape) (level : PlanLevel) : LevelCert :=
   let modulus := 5 ^ level.exponent
   let masks := deeperMasks shape (level.depth + 1)
-  ⟨modulus, level.exponent, level.lambdas.map fun lambda =>
+  ⟨modulus, level.exponent, level.lambdas.map (fun lambda =>
     let stats := windowStats modulus lambda masks
-    ⟨lambda, stats.1, stats.2⟩⟩
+    ⟨lambda, stats.1, stats.2⟩),
+    ((List.range 16).map fun digit => digit * pairWeight shape level.depth % modulus).toArray⟩
 
 /-- Decimal digit count of `value`, in at most `fuel` steps. -/
 def countDigits : Nat → Nat → Nat
@@ -107,6 +110,7 @@ structure Tables where
   powers2 : Array Nat
   widths : Array Nat
   widthDigits : Array Nat
+  pairWeights : Array Nat
   certs : List (Nat × LevelCert)
 
 def Tables.build (bits : Nat) (plan : List PlanLevel) : Tables :=
@@ -116,7 +120,8 @@ def Tables.build (bits : Nat) (plan : List PlanLevel) : Tables :=
       ((List.range 16).map fun previous => viableDigits shape depth previous).toArray).toArray,
     tableOf (16 ^ ·) (shape.hexLength + 1), tableOf (10 ^ ·) (bits / 3 + 4), tableOf (2 ^ ·) (bits + 4),
     tableOf (middleWidth shape) (shape.depthMax + 1),
-    tableOf (fun fixed => countDigits (bits + 1) (middleWidth shape fixed)) (shape.depthMax + 1), plan.map fun level => (level.depth, buildCert shape level)⟩
+    tableOf (fun fixed => countDigits (bits + 1) (middleWidth shape fixed)) (shape.depthMax + 1),
+    tableOf (pairWeight shape) (shape.depthMax + 1), plan.map fun level => (level.depth, buildCert shape level)⟩
 
 /-- `viableDigits`, read from the table. -/
 @[inline] def Tables.candidates (tables : Tables) (depth previous : Nat) : List Nat :=
@@ -129,6 +134,8 @@ def Tables.build (bits : Nat) (plan : List PlanLevel) : Tables :=
 @[inline] def Tables.power2 (tables : Tables) (exponent : Nat) : Nat := tables.powers2.getD exponent (2 ^ exponent)
 /-- A start for the exponent search: the decimal digit count of the width (any start is sound). -/
 @[inline] def Tables.widthDigitCount (tables : Tables) (fixed : Nat) : Nat := tables.widthDigits.getD fixed 0
+@[inline] def Tables.pairWeightAt (tables : Tables) (depth : Nat) : Nat :=
+  tables.pairWeights.getD depth (pairWeight tables.shape depth)
 @[inline] def Tables.width (tables : Tables) (fixed : Nat) : Nat :=
   tables.widths.getD fixed (middleWidth tables.shape fixed)
 
@@ -265,6 +272,92 @@ def Tables.visit (tables : Tables) : Nat → Node → Count
     Count.sum ((tables.candidates node.depth node.previous).map fun digit =>
       (tables.childOutcome node (remaining == 0) digit).count (tables.visit remaining))
 
+/-! ## Fast child step (milestone 3)
+
+The same outcomes as `childOutcome` (`TriPalProofs.FastEquality` proves `visitFast = visit`) with fewer big-number
+operations per child: the node's own value and its Rule 2 base `(R - nodeLow) mod Q` are computed once per node;
+a child's Rule 2 target is `(base - digit * pairWeight) mod Q` with the second term read from a table, so a child
+discarded by Rule 2 never builds its 500-bit value; the child value is `nodeLow + digit * pairWeight`; and the
+exponent search returns the quotient it already computed. -/
+
+/-- `commonExponent` that also returns `low / 10^e`. -/
+def Tables.commonExponentQuotient (tables : Tables) (low high : Nat) : Nat → Nat → Option (Nat × Nat)
+  | 0, _ => none
+  | fuel + 1, exponent =>
+    let power := tables.power10 exponent
+    let quotient := low / power
+    if quotient == high / power then
+      (if quotient == 0 then none else some (exponent, quotient))
+    else tables.commonExponentQuotient low high fuel (exponent + 1)
+
+def Tables.childPrefixFast (tables : Tables) (parent : Option Prefix) (fixed low : Nat) : Option Prefix :=
+  let width := tables.width fixed
+  let high := low + width
+  match tables.commonExponentQuotient low high (tables.shape.bits / 3 + 4) (tables.widthDigitCount fixed) with
+  | none => none
+  | some (exponent, quotient) =>
+    let full : Prefix :=
+      let length := countDigits (Nat.log2 quotient + 1) quotient
+      ⟨exponent, quotient, length, revLoop quotient length 0⟩
+    match parent with
+    | none => some full
+    | some above =>
+      if exponent ≤ above.exponent then
+        let extra := above.exponent - exponent
+        some ⟨exponent, quotient, above.length + extra,
+          above.reversed + tables.power10 above.length * revLoop (quotient % tables.power10 extra) extra 0⟩
+      else some full
+
+/-- The node's value (all fixed digits). -/
+@[inline] def Tables.nodeValue (tables : Tables) (node : Node) : Nat :=
+  node.top * tables.power16 (tables.shape.hexLength - node.depth) + node.low
+
+/-- Rule 2 data shared by the children of `node`: the level and `(R - nodeValue) mod Q`. -/
+def Tables.rule2Base (tables : Tables) (node : Node) (value : Nat) : Option (LevelCert × Nat) :=
+  match node.prefixInfo, tables.certs.find? (fun entry => entry.1 == node.depth) with
+  | some info, some (_, cert) =>
+    if cert.exponent ≤ info.length then
+      some (cert, (info.reversed % cert.modulus + cert.modulus - value % cert.modulus) % cert.modulus)
+    else none
+  | _, _ => none
+
+def rule2Fast (base : Option (LevelCert × Nat)) (digit : Nat) : Bool :=
+  match base with
+  | none => false
+  | some (cert, start) =>
+    let modulus := cert.modulus
+    let target := (start + modulus - cert.digitTerms.getD digit 0) % modulus
+    cert.windows.any fun window => decide (window.bound < (window.lambda * target + window.shift) % modulus)
+
+def Tables.childOutcomeFast (tables : Tables) (node : Node) (isLeaf : Bool) (value : Nat)
+    (base : Option (LevelCert × Nat)) (digit : Nat) : Outcome :=
+  let shape := tables.shape
+  let fixed := node.depth + 1
+  if isLeaf then
+    let lowNext := node.low + digit * tables.power16 node.depth
+    let topNext := digit + 16 * node.top
+    let leaf := leafValue shape fixed lowNext topNext
+    .leaf (if leafQuickTest leaf && isPalindromeIn 10 leaf && isTriPalindrome leaf then some leaf else none)
+  else if rule2Fast base digit then .pruned
+  else
+    let lowNext := node.low + digit * tables.power16 node.depth
+    let topNext := digit + 16 * node.top
+    let low := value + digit * tables.pairWeightAt node.depth
+    match tables.childPrefixFast node.prefixInfo fixed low with
+    | none => .descend ⟨fixed, lowNext, topNext, digit, none⟩
+    | some info =>
+      if tables.rule1Prunes info fixed lowNext then .pruned
+      else .descend ⟨fixed, lowNext, topNext, digit, some info⟩
+
+/-- `visit` with the fast child step. -/
+def Tables.visitFast (tables : Tables) : Nat → Node → Count
+  | 0, _ => Count.empty
+  | remaining + 1, node =>
+    let value := tables.nodeValue node
+    let base := tables.rule2Base node value
+    Count.sum ((tables.candidates node.depth node.previous).map fun digit =>
+      (tables.childOutcomeFast node (remaining == 0) value base digit).count (tables.visitFast remaining))
+
 def Outcome.task (outcome : Outcome) (below : Node → Task Count) : Task Count :=
   match outcome with
   | .descend child => (below child).map fun result => ⟨result.hits, result.nodes + 1, result.prunes⟩
@@ -275,19 +368,27 @@ def gatherTasks : List (Task Count) → Task (List Count)
   | [] => .pure []
   | task :: rest => task.bind fun first => (gatherTasks rest).map fun others => first :: others
 
-/-- `visit` with every subtree below depth `split` run as its own task. -/
+/-- `visitFast` with every subtree below depth `split` run as its own task. -/
 def Tables.visitParallel (tables : Tables) (split : Nat) : Nat → Node → Task Count
   | 0, _ => .pure Count.empty
   | remaining + 1, node =>
-    if split ≤ node.depth then Task.spawn fun _ => tables.visit (remaining + 1) node
+    if split ≤ node.depth then Task.spawn fun _ => tables.visitFast (remaining + 1) node
     else
+      let value := tables.nodeValue node
+      let base := tables.rule2Base node value
       (gatherTasks ((tables.candidates node.depth node.previous).map fun digit =>
-        (tables.childOutcome node (remaining == 0) digit).task (tables.visitParallel split remaining))).map Count.sum
+        (tables.childOutcomeFast node (remaining == 0) value base digit).task
+          (tables.visitParallel split remaining))).map Count.sum
 
 /-- Search one bit length serially. -/
 def search (plan : List PlanLevel) (bits : Nat) : Count :=
   let tables := Tables.build bits plan
   tables.visit tables.shape.depthMax Node.root
+
+/-- Search one bit length serially with the fast child step. -/
+def searchFast (plan : List PlanLevel) (bits : Nat) : Count :=
+  let tables := Tables.build bits plan
+  tables.visitFast tables.shape.depthMax Node.root
 
 /-- Search one bit length with tasks below depth `split`. -/
 def searchParallel (plan : List PlanLevel) (split bits : Nat) : Count :=
@@ -297,5 +398,31 @@ def searchParallel (plan : List PlanLevel) (split bits : Nat) : Count :=
 /-- No hits at any bit length in `[first, first + count)`, with plans `plans bits`. -/
 def noHitsWithPlans (plans : Nat → List PlanLevel) (split first count : Nat) : Bool :=
   (List.range' first count).all fun bits => (searchParallel (plans bits) split bits).hits.isEmpty
+
+end TriPal
+
+/-! ## Frontier chunks -/
+
+namespace TriPal
+
+/-- The examined nodes `levels` levels below `node` (non-leaf expansion only), in search order. -/
+def Tables.frontier (tables : Tables) : Nat → Node → List Node
+  | 0, node => [node]
+  | levels + 1, node =>
+    (tables.candidates node.depth node.previous).flatMap fun digit =>
+      match tables.childOutcome node false digit with
+      | .descend child => tables.frontier levels child
+      | _ => []
+
+/-- Chunk of one bit length: the subtrees of the depth-`depth` frontier nodes with index in `[start, stop)`, or
+`[start, end)` when `last`, run as tasks (split at depth `split`), report no hits. -/
+def chunkClear (plan : List PlanLevel) (split bits depth start stop : Nat) (last : Bool) : Bool :=
+  let tables := Tables.build bits plan
+  decide (depth < tables.shape.depthMax) &&
+    let nodes := tables.frontier depth Node.root
+    let slice := if last then nodes.drop start else (nodes.drop start).take (stop - start)
+    let remaining := tables.shape.depthMax - depth
+    (gatherTasks (slice.map fun node => tables.visitParallel split remaining node)).get.all
+      fun count => count.hits.isEmpty
 
 end TriPal
