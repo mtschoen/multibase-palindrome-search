@@ -8,6 +8,10 @@ import TriPalProofs.TreeControls
 import TriPalProofs.NativeTheorem
 import TriPalProofs.SearchFacts
 import TriPalProofs.FastEquality
+import TriPalProofs.LimbFacts
+import TriPalProofs.LimbRule2
+import TriPalProofs.LimbPrefix
+import TriPalProofs.LimbEquality
 import TriPalProofs.SearchSound
 import TriPalProofs.ChunkSound
 import TriPalProofs.SearchControls

@@ -398,18 +398,6 @@ def gatherTasks : List (Task Count) → Task (List Count)
   | [] => .pure []
   | task :: rest => task.bind fun first => (gatherTasks rest).map fun others => first :: others
 
-/-- `visitFast` with every subtree below depth `split` run as its own task. -/
-def Tables.visitParallel (tables : Tables) (split : Nat) : Nat → Node → Task Count
-  | 0, _ => .pure Count.empty
-  | remaining + 1, node =>
-    if split ≤ node.depth then Task.spawn fun _ => tables.visitFast (remaining + 1) node
-    else
-      let value := tables.nodeValue node
-      let base := tables.rule2Base node value
-      (gatherTasks ((tables.candidates node.depth node.previous).map fun digit =>
-        (tables.childOutcomeFast node (remaining == 0) value base digit).task
-          (tables.visitParallel split remaining))).map Count.sum
-
 /-- Search one bit length serially. -/
 def search (plan : List PlanLevel) (bits : Nat) : Count :=
   let tables := Tables.build bits plan
@@ -419,15 +407,6 @@ def search (plan : List PlanLevel) (bits : Nat) : Count :=
 def searchFast (plan : List PlanLevel) (bits : Nat) : Count :=
   let tables := Tables.build bits plan
   tables.visitFast tables.shape.depthMax Node.root
-
-/-- Search one bit length with tasks below depth `split`. -/
-def searchParallel (plan : List PlanLevel) (split bits : Nat) : Count :=
-  let tables := Tables.build bits plan
-  (tables.visitParallel split tables.shape.depthMax Node.root).get
-
-/-- No hits at any bit length in `[first, first + count)`, with plans `plans bits`. -/
-def noHitsWithPlans (plans : Nat → List PlanLevel) (split first count : Nat) : Bool :=
-  (List.range' first count).all fun bits => (searchParallel (plans bits) split bits).hits.isEmpty
 
 end TriPal
 
@@ -443,16 +422,5 @@ def Tables.frontier (tables : Tables) : Nat → Node → List Node
       match tables.childOutcome node false digit with
       | .descend child => tables.frontier levels child
       | _ => []
-
-/-- Chunk of one bit length: the subtrees of the depth-`depth` frontier nodes with index in `[start, stop)`, or
-`[start, end)` when `last`, run as tasks (split at depth `split`), report no hits. -/
-def chunkClear (plan : List PlanLevel) (split bits depth start stop : Nat) (last : Bool) : Bool :=
-  let tables := Tables.build bits plan
-  decide (depth < tables.shape.depthMax) &&
-    let nodes := tables.frontier depth Node.root
-    let slice := if last then nodes.drop start else (nodes.drop start).take (stop - start)
-    let remaining := tables.shape.depthMax - depth
-    (gatherTasks (slice.map fun node => tables.visitParallel split remaining node)).get.all
-      fun count => count.hits.isEmpty
 
 end TriPal

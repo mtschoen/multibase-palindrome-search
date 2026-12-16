@@ -11,7 +11,9 @@ line with total nodes, elapsed milliseconds and nodes per second. Timings are ro
     lake exe bench parallel FIRST LAST SPLIT [PLAN_DIR]  version 2, subtrees below depth SPLIT as tasks
     lake exe bench sample BITS PLAN_DIR DEPTH STRIDE [SPLIT]
         version 2 on every STRIDE-th node at depth DEPTH of one bit length (a bounded sample of full subtrees);
-        one thread, or tasks below depth SPLIT when given
+        one thread, or tasks below depth SPLIT when given; limb child step (milestone 5)
+    lake exe bench samplefast BITS PLAN_DIR DEPTH STRIDE
+        the same sample on one thread with the milestone 4 child step (`visitFast`)
     lake exe bench chunks BITS PLAN_DIR DEPTH SIZE SPLIT
         one bit length as frontier chunks of SIZE nodes, with per-chunk and total node and prune counts
     lake exe bench frontiers BITS PLAN_DIR MAX_DEPTH MINIMUM
@@ -99,18 +101,21 @@ partial def frontier (tables : Tables) (depth : Nat) (node : Node) : List Node :
 def everyNth (stride : Nat) (nodes : List Node) : List Node :=
   (nodes.zipIdx.filter fun (_, position) => position % stride == 0).map (·.1)
 
-def sample (bits : Nat) (directory : String) (depth stride : Nat) (split : Option Nat) : IO Unit := do
+def sample (bits : Nat) (directory : String) (depth stride : Nat) (split : Option Nat) (limbsOn : Bool) :
+    IO Unit := do
   let (plan, matching, total) ← loadPlan (some directory) bits
   let tables := Tables.build bits plan
+  let limbs := LimbTables.build tables
   let nodes := frontier tables depth Node.root
   let chosen := (nodes.zipIdx.filter fun (_, index) => index % stride == 0).map (·.1)
   IO.println s!"bits {bits} plan_windows_matching {matching}/{total} frontier_depth {depth} frontier_nodes {nodes.length} sampled {chosen.length}"
   let remaining := tables.shape.depthMax - depth
   let start ← IO.monoNanosNow
-  let counts := match split with
-    | none => chosen.map fun node => tables.visitFast remaining node
-    | some splitDepth =>
-      let tasks := chosen.map fun node => tables.visitParallel splitDepth remaining node
+  let counts := match split, limbsOn with
+    | none, true => chosen.map fun node => limbs.visitEntry remaining node
+    | none, false => chosen.map fun node => tables.visitFast remaining node
+    | some splitDepth, _ =>
+      let tasks := chosen.map fun node => limbs.visitParallel splitDepth remaining node
       tasks.map Task.get
   let total := Count.sum counts
   IO.println s!"sampled subtrees: nodes {total.nodes} prunes {total.prunes} hits {total.hits}"
@@ -206,6 +211,7 @@ partial def aboveCount (tables : Tables) (depth : Nat) (node : Node) : Count :=
 def chunks (bits : Nat) (directory : String) (depth size split : Nat) : IO Unit := do
   let (plan, _, _) ← loadPlan (some directory) bits
   let tables := Tables.build bits plan
+  let limbs := LimbTables.build tables
   let above := aboveCount tables depth Node.root
   let nodes := tables.frontier depth Node.root
   IO.println s!"bits {bits} frontier depth {depth}: {nodes.length} nodes; above the frontier: nodes {above.nodes} prunes {above.prunes}"
@@ -217,7 +223,7 @@ def chunks (bits : Nat) (directory : String) (depth size split : Nat) : IO Unit 
   while start < nodes.length do
     let slice := (nodes.drop start).take size
     let begin ← IO.monoNanosNow
-    let counts := (gatherTasks (slice.map fun node => tables.visitParallel split remaining node)).get
+    let counts := (gatherTasks (slice.map fun node => limbs.visitParallel split remaining node)).get
     let count := Count.sum counts
     IO.println s!"chunk {index} [{start}, {start + slice.length}): nodes {count.nodes} prunes {count.prunes} hits {count.hits}"
     let finish ← IO.monoNanosNow
@@ -258,9 +264,11 @@ def main (arguments : List String) : IO Unit := do
     runRange first.toNat! last.toNat! none (fun plan bits => searchParallel plan split.toNat! bits)
   | ["parallel", first, last, split, directory] =>
     runRange first.toNat! last.toNat! (some directory) (fun plan bits => searchParallel plan split.toNat! bits)
-  | ["sample", bits, directory, depth, stride] => sample bits.toNat! directory depth.toNat! stride.toNat! none
+  | ["sample", bits, directory, depth, stride] => sample bits.toNat! directory depth.toNat! stride.toNat! none true
   | ["sample", bits, directory, depth, stride, split] =>
-    sample bits.toNat! directory depth.toNat! stride.toNat! (some split.toNat!)
+    sample bits.toNat! directory depth.toNat! stride.toNat! (some split.toNat!) true
+  | ["samplefast", bits, directory, depth, stride] =>
+    sample bits.toNat! directory depth.toNat! stride.toNat! none false
   | ["compare", bits, directory, depth1, stride1, depth2, stride2] =>
     compare bits.toNat! directory depth1.toNat! stride1.toNat! depth2.toNat! stride2.toNat!
   | ["profile", bits, directory, depth, stride] => profile bits.toNat! directory depth.toNat! stride.toNat!

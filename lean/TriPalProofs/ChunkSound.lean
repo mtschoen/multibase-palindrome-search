@@ -36,11 +36,12 @@ theorem chunkClear_iff (plan : List PlanLevel) (split bits depth start stop : �
       depth < (Tables.build bits plan).shape.depthMax ∧
         ∀ node ∈ (if last then ((Tables.build bits plan).frontier depth Node.root).drop start
           else (((Tables.build bits plan).frontier depth Node.root).drop start).take (stop - start)),
-          ((Tables.build bits plan).visitParallel split ((Tables.build bits plan).shape.depthMax - depth)
-            node).get.hits.isEmpty = true := by
+          ((LimbTables.build (Tables.build bits plan)).visitParallel split
+            ((Tables.build bits plan).shape.depthMax - depth) node).get.hits.isEmpty = true := by
   unfold chunkClear
-  simp only [Bool.and_eq_true, decide_eq_true_eq, gatherTasks_get, List.all_map, List.all_eq_true,
-    Function.comp]
+  simp only [Bool.and_eq_true, gatherTasks_get, List.all_map, List.all_eq_true, Function.comp,
+    LimbTables.build_tables]
+  exact and_congr_left' decide_eq_true_iff
 
 /-- Two adjacent chunks make one. -/
 theorem chunkClear_compose {plan : List PlanLevel} {split bits depth start stop : ℕ} (hle : start ≤ stop)
@@ -76,8 +77,8 @@ theorem chunkClear_sound {plan : List PlanLevel} {split bits depth : ℕ}
   obtain ⟨node, hmem, hnodeDepth, hnodeOk⟩ := c.mem_frontier plan depth Node.root (by simp [Node.root]; omega) hroot
   simp only [ite_true, List.drop_zero] at hall
   have hclear := hall node hmem
-  rw [Tables.visitParallel_get, Tables.visitFast_eq bits plan _ _ (by simp [Node.root] at hnodeDepth; omega),
-    List.isEmpty_iff] at hclear
+  rw [LimbTables.visitParallel_get bits plan split _ _ (by simp [Node.root] at hnodeDepth; omega),
+    Tables.visitFast_eq bits plan _ _ (by simp [Node.root] at hnodeDepth; omega), List.isEmpty_iff] at hclear
   obtain ⟨remaining, hremaining⟩ : ∃ remaining, (Shape.ofBits bits).depthMax - depth = remaining + 1 :=
     ⟨(Shape.ofBits bits).depthMax - depth - 1, by omega⟩
   rw [hremaining] at hclear

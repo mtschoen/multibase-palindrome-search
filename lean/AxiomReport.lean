@@ -24,3 +24,11 @@ import TriPalProofs
 #print axioms TriPal.Tables.visitFast_eq
 #print axioms TriPal.chunkClear_compose
 #print axioms TriPal.chunkClear_sound
+-- milestone 5: fixed-width limb search, proved equal to the milestone 4 step
+#print axioms TriPal.L10.toNat_add
+#print axioms TriPal.L10.toNat_mul
+#print axioms TriPal.rule2Limbs_eq
+#print axioms TriPal.LimbTables.childPrefix_rel
+#print axioms TriPal.LimbTables.visit_eq
+#print axioms TriPal.LimbTables.visitEntry_eq
+#print axioms TriPal.LimbTables.visitParallel_get

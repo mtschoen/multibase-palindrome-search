@@ -1,4 +1,4 @@
-import TriPalProofs.FastEquality
+import TriPalProofs.LimbEquality
 
 /-!
 # Soundness of checker version 2
@@ -11,7 +11,8 @@ integer's own path through the tree. New here:
 * Rule 2 never discards the path: the deep part of `n` is a subset sum of the checker's own orbit masks
   (`deep_subsetSum`), and every window computed from those masks bounds all such subset sums
   (`windowStats_bound`), whatever the plan's multipliers;
-* the task-parallel search returns the serial result (`visitParallel_get`).
+* the task-parallel search on limbs returns the serial result (`LimbTables.visitParallel_get` and
+  `searchParallel_eq`, in `TriPalProofs.LimbEquality`).
 -/
 
 namespace TriPal
@@ -320,46 +321,6 @@ theorem Candidate.mem_visit2 {n bits : ℕ} (c : Candidate n bits) (plan : List 
       rw [show (remaining + 1 == 0) = false from rfl, hchild]
       simp only [Outcome.count]
       exact ih child (by omega) hchildOk
-
-/-! ## Parallel equals serial -/
-
-theorem gatherTasks_get : ∀ tasks : List (Task Count), (gatherTasks tasks).get = tasks.map Task.get
-  | [] => rfl
-  | task :: rest => by
-    simp only [gatherTasks, Task.bind, Task.map, List.map_cons]
-    rw [gatherTasks_get rest]
-
-theorem Outcome.task_get (outcome : Outcome) (below : Node → Task Count) :
-    (outcome.task below).get = outcome.count (fun child => (below child).get) := by
-  cases outcome with
-  | descend child => simp [Outcome.task, Outcome.count, Task.map]
-  | leaf hit => cases hit <;> rfl
-  | skip => rfl
-  | pruned => rfl
-
-theorem Tables.visitParallel_get (tables : Tables) (split : ℕ) : ∀ remaining node,
-    (tables.visitParallel split remaining node).get = tables.visitFast remaining node
-  | 0, node => rfl
-  | remaining + 1, node => by
-    unfold Tables.visitParallel
-    split_ifs
-    · rfl
-    · simp only [Task.map, gatherTasks_get, List.map_map]
-      rw [Tables.visitFast]
-      congr 1
-      apply List.map_congr_left
-      intro digit _
-      simp only [Function.comp, Outcome.task_get]
-      congr 1
-      funext child
-      exact Tables.visitParallel_get tables split remaining child
-
-theorem searchParallel_eq (plan : List PlanLevel) (split bits : ℕ) :
-    searchParallel plan split bits = search plan bits := by
-  unfold searchParallel search
-  simp only
-  rw [Tables.visitParallel_get]
-  exact Tables.visitFast_eq bits plan _ _ (by simp [Node.root])
 
 /-! ## Completeness and the range theorem -/
 
